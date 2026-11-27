@@ -183,11 +183,11 @@ VST3s work (Reason Rack Plugin, u-he, Melda, iZotope, Acon, ADSR), but VST2 plug
 Building it yourself needs Visual Studio 2022 or newer (with "Desktop development with C++") and
 CMake 3.22 or later:
 ```
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCARRYON_BUILD_TESTS=ON
+cmake -S . -B build -A x64 -DCARRAGEENAN_BUILD_TESTS=ON
 cmake --build build --config Release
 ```
-- JUCE 8 is downloaded automatically. Pass `-DCARRYON_JUCE_DIR=...` to use a local copy.
-- For ASIO, download Steinberg's ASIO SDK and pass `-DCARRYON_ASIO_SDK_COMMON=<sdk>\common`.
+- JUCE 8 is downloaded automatically. Pass `-DCARRAGEENAN_JUCE_DIR=...` to use a local copy.
+- For ASIO, download Steinberg's ASIO SDK and pass `-DCARRAGEENAN_ASIO_SDK_COMMON=<sdk>\common`.
 - `Source/Engine` holds the audio engine, built-in plugins and export. `Source/UI` holds the
   interface.
 - `Tests/` contains headless tests for the export maths and the engine.
