@@ -1,0 +1,53 @@
+name: Build Carrageenan for Windows
+
+# Runs every time code is pushed, or by hand from the Actions tab ("Run workflow").
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      # Optional: Steinberg's ASIO SDK (now available under GPLv3) for low-latency
+      # audio interfaces. If the download fails, Carrageenan is built without ASIO
+      # and still works with Windows Audio (WASAPI) and DirectSound.
+      - name: Download ASIO SDK (optional)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile asiosdk.zip -UseBasicParsing
+          Expand-Archive asiosdk.zip -DestinationPath asiosdk -Force
+          $h = Get-ChildItem -Path asiosdk -Recurse -Filter iasiodrv.h | Select-Object -First 1
+          if ($h) { "ASIO_COMMON=$($h.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCARRAGEENAN_BUILD_TESTS=ON -DCARRAGEENAN_ASIO_SDK_COMMON="${{ env.ASIO_COMMON }}"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test the safe-export maths
+        run: build\CarrageenanTests_artefacts\Release\CarrageenanTests.exe
+
+      - name: Test the engine (song, plugins, export, MP3, save/load)
+        run: build\CarrageenanEngineTests_artefacts\Release\CarrageenanEngineTests.exe
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "build\Carrageenan_artefacts\Release\Carrageenan.exe" dist\
+          Copy-Item README.md dist\
+          $asio = if ("${{ env.ASIO_COMMON }}") { "with ASIO" } else { "without ASIO (WASAPI/DirectSound only)" }
+          "Built $(Get-Date -Format 'yyyy-MM-dd HH:mm') from commit ${{ github.sha }} - $asio" | Out-File dist\BUILD-INFO.txt
+          Compress-Archive -Path dist\* -DestinationPath Carrageenan-Windows.zip -Force
+
+      - name: Upload the program
+        uses: actions/upload-artifact@v4
+        with:
+          name: Carrageenan-Windows
+          path: Carrageenan-Windows.zip
