@@ -180,7 +180,7 @@ VST3s work (Reason Rack Plugin, u-he, Melda, iZotope, Acon, ADSR), but VST2 plug
   Distortion, Bitcrusher and Limiter.
 
 ## For developers
-Building it yourself needs Visual Studio 2022 (with "Desktop development with C++") and
+Building it yourself needs Visual Studio 2022 or newer (with "Desktop development with C++") and
 CMake 3.22 or later:
 ```
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCARRYON_BUILD_TESTS=ON
