@@ -107,7 +107,13 @@ private:
     juce::ComboBox snapBox;
     juce::Slider velocitySlider;
     juce::TextButton quantize { "Quantize" }, zoomIn { "+" }, zoomOut { "-" }, lengthDown { "Clip -1 bar" }, lengthUp { "Clip +1 bar" };
+    juce::TextButton keyButton, snapToKey { "Fix notes" };
+    juce::ToggleButton keyLock { "Key lock" };
+    int lastOutOfKey = -1;
+    void updateKeyInfo();
     bool scrolledToNotes = false;
+public:
+    bool keyActive() const;   // a key is set and this clip's track follows it
 };
 
 // ---------------------------------------------------------------------------
@@ -119,18 +125,37 @@ public:
     void refresh() override;
     void resized() override;
     void paint (juce::Graphics&) override;
+
+    Track* track() const;
+    int selectedRow = 0;                 // drum row shown in the parameter lane
+    int laneParam = 0;                   // which step setting the lane below edits
+    int noteBase = 36;                   // lowest note shown in the note grid
+    int playStep (int rowOrLane) const;  // step playing now (-1 when stopped); rowOrLane = drum row, or -1 for the note lane
+    void edited();                       // repaint everything after a change
+    void mouseDown (const juce::MouseEvent&) override;   // row names and the key label
+
 private:
     void timerCallback() override;
-    Track* track() const;
-    class StepButton;
-    juce::Label title, hint, swingLabel;
-    juce::ToggleButton enabled { "Pattern plays while the song plays" };
-    juce::Slider swing;
-    juce::TextButton clear { "Clear" }, makeDrums { "Make a Drum Machine track" }, chooseInstrument { "Choose instrument..." };
+    void updateModeControls();
+    void showPresetMenu();
+    void showCopyMenu();
+    class DrumGrid; class NoteGrid; class ParamLane;
+    std::unique_ptr<DrumGrid> drumGrid;
+    std::unique_ptr<NoteGrid> noteGrid;
+    std::unique_ptr<ParamLane> rhythm, paramLane;
+
+    juce::Label title, hint, swingLabel, chainLabel, lengthLabel, keyLabel;
+    juce::ToggleButton enabled { "Pattern on" }, keyLockButton { "Key lock" };
+    juce::TextButton modeButtons[3], slotButtons[3], paramTabs[5];
+    juce::TextEditor chain;
+    juce::Slider swing, laneLength;
+    juce::ComboBox arpOrder, arpRate, arpOctaves;
+    juce::TextButton presets { "Genre presets..." }, copySlot { "Copy..." }, clear { "Clear" },
+                     octDown { "Oct -" }, octUp { "Oct +" },
+                     makeDrums { "Make a Drum Machine track" }, chooseInstrument { "Choose instrument..." };
     juce::OwnedArray<juce::Label> rowNames;
-    juce::OwnedArray<juce::Slider> rowNotes;
-    juce::OwnedArray<StepButton> steps;
-    int lastStep = -1;
+    juce::OwnedArray<juce::Slider> rowNotes, rowLengths;
+    int lastBeatStep = -1, lastMode = -1;
 };
 
 } // namespace carrageenan

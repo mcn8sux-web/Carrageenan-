@@ -278,6 +278,8 @@ private:
                         if (! ctx.engine.addAudioClipFromFile (*t, f, ctx.engine.getPositionBeats(), true, err))
                             showMessage ("Import", err);
                         ctx.refreshAll();
+                        if (err.isEmpty())
+                            analyseClips (ctx, { { id, (int) t->audioClips.size() - 1 } }, true);
                     }
                 });
             }
@@ -326,7 +328,11 @@ public:
         {
             auto& c = track.audioClips[(size_t) i];
             const double lenBeats = c.lengthSeconds() * owner.ctx.engine.getSampleRate() / spb;
-            drawClip (g, c.start, lenBeats, c.name, false, i);
+            juce::String label = c.name;
+            const auto pl = pitchLabel (c);
+            if (pl.isNotEmpty()) label << "  [" << pl << "]";
+            if (c.analysed && c.keyInfo.isNotEmpty()) label << "   " << c.keyInfo;
+            drawClip (g, c.start, lenBeats, label, false, i);
             drawWave (g, c, clipRect (c.start, lenBeats));
         }
         for (int i = 0; i < (int) track.midiClips.size(); ++i)
@@ -350,7 +356,11 @@ public:
             g.fillRect (getLocalBounds().reduced (0, 10));
             g.setColour (theme::muted);
             g.setFont (juce::FontOptions (11.0f));
-            g.drawText ("Step pattern plays all through the song", getLocalBounds().reduced (12, 10), juce::Justification::centredLeft);
+            const auto mode = track.pattern.mode;
+            g.drawText (mode == StepPattern::Mode::arp ? "Arpeggiator on: hold a chord on the keyboard, or add a MIDI clip of chords here"
+                        : mode == StepPattern::Mode::notes ? "Step sequencer line plays all through the song"
+                                                           : "Step pattern plays all through the song",
+                        getLocalBounds().reduced (12, 10), juce::Justification::centredLeft);
         }
     }
 
@@ -513,6 +523,8 @@ public:
         if (drag.midi) menu.addItem (1, "Edit notes");
         menu.addItem (2, "Duplicate (place after)");
         menu.addItem (3, "Rename");
+        if (! drag.midi)
+            menu.addSubMenu ("Key and pitch", clipPitchMenu (owner.ctx, { track.id, drag.index }));
         menu.addSeparator();
         menu.addItem (4, "Delete");
         const Hit h = drag;
@@ -522,6 +534,7 @@ public:
             if (safe == nullptr || r == 0) return;
             auto& self = *safe;
             auto& e = self.owner.ctx.engine;
+            if (r >= 1000) { handleClipPitchMenu (self.owner.ctx, { self.track.id, h.index }, r); return; }
             if (r == 1 && self.owner.ctx.openPianoRoll) self.owner.ctx.openPianoRoll (self.track.id, h.index);
             else if (r == 2)
             {
@@ -806,6 +819,7 @@ void ArrangeView::filesDropped (const juce::StringArray& files, int x, int y)
             target = &r->track;
 
     juce::StringArray errors;
+    std::vector<ClipRef> added;
     bool first = true;
     e.checkpoint (files.size() > 1 ? "Drop files" : "Drop file");
     Engine::ScopedNoUndo noUndo (e);   // all dropped files = one undo step
@@ -858,11 +872,15 @@ void ArrangeView::filesDropped (const juce::StringArray& files, int x, int y)
         juce::String err;
         if (! e.addAudioClipFromFile (*t, f, files.size() > 1 ? 0.0 : beat, true, err))
             errors.add (err);
+        else
+            added.push_back ({ t->id, (int) t->audioClips.size() - 1 });
         first = false;
     }
     ctx.refreshAll();
     if (errors.size() > 0)
         showMessage ("Some files couldn't be added", errors.joinIntoString ("\n"));
+    else if (! added.empty())
+        analyseClips (ctx, added, true);   // key + tuning check (remixes)
 }
 
 } // namespace carrageenan

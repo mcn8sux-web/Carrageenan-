@@ -29,7 +29,13 @@ public:
         {
             const int y = yForPitch (p);
             if (y > clip.getBottom() || y + noteHeight < clip.getY()) continue;
-            g.setColour (isBlackKey (p) ? theme::sidebar : theme::panel);
+            const auto& key = owner.ctx.engine.songKey;
+            if (owner.keyActive())
+                // In-key rows light, out-of-key rows dark, the key's root note tinted
+                g.setColour (keys::isRoot (key, p) ? theme::amberDark.brighter (0.15f)
+                                                   : keys::inKey (key, p) ? theme::panel2 : theme::deep);
+            else
+                g.setColour (isBlackKey (p) ? theme::sidebar : theme::panel);
             g.fillRect (clip.getX(), y, clip.getWidth(), noteHeight);
             g.setColour (p % 12 == 0 ? theme::border2 : theme::bg);
             g.drawHorizontalLine (y + noteHeight - 1, (float) clip.getX(), (float) clip.getRight());
@@ -53,15 +59,27 @@ public:
         juce::ScopedLock sl (owner.ctx.engine.lock);
         auto* t = owner.track();
         const auto colour = t ? t->colour : theme::blue;
+        const bool checkKey = owner.keyActive();
         for (int i = 0; i < (int) c->notes.size(); ++i)
         {
             auto& n = c->notes[(size_t) i];
             auto r = noteRect (n);
             const bool sel = i == owner.selectedNote;
+            const bool wrong = checkKey && ! keys::inKey (owner.ctx.engine.songKey, n.pitch);
             g.setColour (colour.withMultipliedBrightness (0.55f + 0.45f * n.velocity));
             g.fillRoundedRectangle (r.toFloat(), 3.0f);
-            g.setColour (sel ? theme::text : colour.brighter (0.5f));
-            g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 3.0f, sel ? 2.0f : 1.0f);
+            g.setColour (sel ? theme::text : wrong ? theme::red : colour.brighter (0.5f));
+            g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 3.0f, sel || wrong ? 2.0f : 1.0f);
+            if (wrong)
+            {
+                // warning mark: a red "!" badge on the note
+                g.setColour (theme::red);
+                auto badge = juce::Rectangle<float> ((float) r.getX() + 2.0f, (float) r.getY() + 1.0f, 10.0f, (float) r.getHeight() - 2.0f);
+                g.fillRoundedRectangle (badge, 2.0f);
+                g.setColour (theme::text);
+                g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+                g.drawText ("!", badge, juce::Justification::centred);
+            }
         }
         // playhead
         const double pos = owner.ctx.engine.getPositionBeats() - c->start;
@@ -116,6 +134,8 @@ public:
             n.start = juce::jlimit (0.0, juce::jmax (0.0, c->length - grid), std::floor (beatForX (m.x) / grid) * grid);
             n.length = grid;
             n.pitch = pitchForY (m.y);
+            if (owner.keyLock.getToggleState() && owner.keyActive())
+                n.pitch = keys::snap (owner.ctx.engine.songKey, n.pitch);
             n.velocity = owner.velocity;
             {
                 Engine::ScopedEdit e (owner.ctx.engine, "Add note");
@@ -149,7 +169,9 @@ public:
         else
         {
             n.start = juce::jlimit (0.0, juce::jmax (0.0, c->length - grid), std::round ((dragNote.start + dBeats) / grid) * grid);
-            const int newPitch = juce::jlimit (0, 127, dragNote.pitch - (int) std::round (m.getDistanceFromDragStartY() / (double) noteHeight));
+            int newPitch = juce::jlimit (0, 127, dragNote.pitch - (int) std::round (m.getDistanceFromDragStartY() / (double) noteHeight));
+            if (owner.keyLock.getToggleState() && owner.keyActive())
+                newPitch = keys::snap (owner.ctx.engine.songKey, newPitch);
             if (newPitch != n.pitch) { n.pitch = newPitch; owner.previewNote (newPitch); }
         }
         repaint();
@@ -187,7 +209,21 @@ public:
             const bool black = isBlackKey (p);
             g.setColour (black ? theme::panel2 : juce::Colour (0xffd9dce1));
             g.fillRect (0, y, getWidth() - (black ? 18 : 0), noteHeight - 1);
-            if (p % 12 == 0)
+            if (owner.keyActive())
+            {
+                const auto& key = owner.ctx.engine.songKey;
+                if (keys::inKey (key, p))
+                {
+                    g.setColour (keys::isRoot (key, p) ? theme::amber : theme::green.withAlpha (0.8f));
+                    g.fillRect (getWidth() - 5, y + 2, 4, noteHeight - 5);
+                }
+                if (keys::isRoot (key, p))
+                {
+                    g.setColour (black ? theme::amber : theme::deep);
+                    g.drawText (keys::noteNames()[p % 12] + juce::String (p / 12 - 2), 0, y, getWidth() - 22, noteHeight, juce::Justification::centredRight);
+                }
+            }
+            if (p % 12 == 0 && ! (owner.keyActive() && keys::isRoot (owner.ctx.engine.songKey, p)))
             {
                 g.setColour (theme::deep);
                 g.drawText ("C" + juce::String (p / 12 - 2), 0, y, getWidth() - 4, noteHeight, juce::Justification::centredRight);
@@ -263,6 +299,23 @@ PianoRollView::PianoRollView (AppContext& c) : View (c)
             grid->repaint();
         }
     };
+    addAndMakeVisible (keyButton);
+    keyButton.setTooltip ("The song's key. In-key rows are lighter; notes outside it get a red ! mark.");
+    keyButton.onClick = [this] { showSongKeyMenu (ctx, &keyButton, [this] { ctx.refreshAll(); }); };
+    addAndMakeVisible (keyLock);
+    keyLock.setToggleState (true, juce::dontSendNotification);
+    keyLock.setTooltip ("New and moved notes land on the nearest note in the key");
+    addAndMakeVisible (snapToKey);
+    snapToKey.setTooltip ("Move every out-of-key note in this clip to the nearest in-key note");
+    snapToKey.onClick = [this]
+    {
+        auto* c = clip();
+        if (c == nullptr || ! keyActive()) return;
+        Engine::ScopedEdit e (ctx.engine, "Fix out-of-key notes");
+        for (auto& n : c->notes) n.pitch = keys::snap (ctx.engine.songKey, n.pitch);
+        grid->repaint();
+        updateKeyInfo();
+    };
     zoomIn.onClick = [this] { pixelsPerBeat = juce::jmin (400.0, pixelsPerBeat * 1.3); resized(); };
     zoomOut.onClick = [this] { pixelsPerBeat = juce::jmax (16.0, pixelsPerBeat / 1.3); resized(); };
     lengthDown.onClick = [this] { if (auto* c = clip()) { Engine::ScopedEdit e (ctx.engine, "Clip length"); c->length = juce::jmax (4.0, c->length - 4.0); resized(); } };
@@ -271,6 +324,26 @@ PianoRollView::PianoRollView (AppContext& c) : View (c)
 }
 
 PianoRollView::~PianoRollView() = default;
+
+bool PianoRollView::keyActive() const
+{
+    auto* t = track();
+    return ctx.engine.songKey.isSet() && t != nullptr && trackUsesKey (*t);
+}
+
+void PianoRollView::updateKeyInfo()
+{
+    auto* c = clip();
+    int wrong = 0;
+    if (c != nullptr && keyActive())
+        for (auto& n : c->notes) wrong += keys::inKey (ctx.engine.songKey, n.pitch) ? 0 : 1;
+    if (wrong == lastOutOfKey && keyButton.getButtonText().isNotEmpty()) return;
+    lastOutOfKey = wrong;
+    keyButton.setButtonText ("Key: " + (ctx.engine.songKey.isSet() ? keys::describe (ctx.engine.songKey) : juce::String ("not set")));
+    snapToKey.setButtonText (wrong > 0 ? "Fix " + juce::String (wrong) + " out-of-key" : "No notes out of key");
+    snapToKey.setEnabled (wrong > 0);
+    snapToKey.setColour (juce::TextButton::buttonColourId, wrong > 0 ? theme::red.withAlpha (0.6f) : theme::panel2);
+}
 
 Track* PianoRollView::track() const { return ctx.engine.findTrack (ctx.pianoRollTrack); }
 
@@ -313,6 +386,11 @@ void PianoRollView::refresh()
                        juce::dontSendNotification);
     else
         title.setText (t->name + "  -  " + c->name, juce::dontSendNotification);
+    lastOutOfKey = -1;
+    keyButton.setButtonText ({});
+    updateKeyInfo();
+    keyLock.setVisible (keyActive());
+    snapToKey.setVisible (keyActive());
     stopStealingFocus (*this);
     resized();
 
@@ -355,6 +433,10 @@ void PianoRollView::resized()
     velocitySlider.setBounds (bar.removeFromRight (140)); bar.removeFromRight (6);
     snapBox.setBounds (bar.removeFromRight (130)); bar.removeFromRight (10);
     title.setBounds (bar);
+    auto keyBar = r.removeFromTop (34).reduced (12, 3);
+    keyButton.setBounds (keyBar.removeFromLeft (170)); keyBar.removeFromLeft (8);
+    keyLock.setBounds (keyBar.removeFromLeft (96)); keyBar.removeFromLeft (8);
+    snapToKey.setBounds (keyBar.removeFromLeft (180));
     hint.setBounds (r.removeFromBottom (24).reduced (12, 0));
     keys->setBounds (r.removeFromLeft (keysWidth));
     viewport->setBounds (r);
@@ -367,8 +449,10 @@ void PianoRollView::paint (juce::Graphics& g) { g.fillAll (theme::sidebar); }
 
 void PianoRollView::timerCallback()
 {
-    if (isShowing() && ctx.engine.playing)
+    if (! isShowing()) return;
+    if (ctx.engine.playing)
         grid->repaint();
+    updateKeyInfo();
 }
 
 } // namespace carrageenan

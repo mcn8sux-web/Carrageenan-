@@ -5,6 +5,9 @@
 #include "Engine/BuiltinPlugins.h"
 #include "Engine/Mp3Writer.h"
 #include "Engine/PitchDetector.h"
+#include "Engine/MusicKey.h"
+#include "Engine/Sequencer.h"
+#include "Engine/PitchShift.h"
 #include <cstdio>
 
 using namespace carrageenan;
@@ -22,9 +25,239 @@ static juce::PluginDescription builtin (const char* id)
     return {};
 }
 
+// ---------------------------------------------------------------------------
+//  Keys, tuning, pitch shift, step sequencer and arpeggiator
+// ---------------------------------------------------------------------------
+static double pitchOf (const juce::AudioBuffer<float>& b, int start, double sr)
+{
+    carrageenan::PitchDetector det;
+    det.setSampleRate (sr, 40.0);
+    if (start + det.windowSize() > b.getNumSamples()) return 0;
+    auto r = det.analyse (b.getReadPointer (0, start));
+    return r.found ? r.frequency : 0.0;
+}
+
+// Average frequency over a long stretch, from upward zero crossings (interpolated)
+static double zeroCrossingHz (const juce::AudioBuffer<float>& b, int start, int len, double sr)
+{
+    double first = -1, last = -1; int count = 0;
+    for (int i = start + 1; i < juce::jmin (b.getNumSamples(), start + len); ++i)
+    {
+        const float a = b.getSample (0, i - 1), c = b.getSample (0, i);
+        if (a < 0 && c >= 0)
+        {
+            const double x = (i - 1) + a / (a - c);
+            if (first < 0) first = x; else ++count;
+            last = x;
+        }
+    }
+    return count > 0 ? count * sr / (last - first) : 0.0;
+}
+
+// Chords as audio: each note with a few harmonics, `cents` off A440 tuning
+static juce::AudioBuffer<float> chordAudio (std::vector<std::vector<int>> chords, double sr, double secondsEach, double cents)
+{
+    const int per = (int) (secondsEach * sr);
+    juce::AudioBuffer<float> b (1, per * (int) chords.size());
+    b.clear();
+    for (size_t c = 0; c < chords.size(); ++c)
+        for (int note : chords[c])
+        {
+            const double f = 440.0 * std::pow (2.0, (note - 69 + cents / 100.0) / 12.0);
+            for (int i = 0; i < per; ++i)
+            {
+                const double t = i / sr, env = std::min (1.0, i / (0.01 * sr)) * std::exp (-1.2 * t);
+                double v = 0;
+                for (int h = 1; h <= 4; ++h) v += std::sin (juce::MathConstants<double>::twoPi * f * h * t) / (h * h);
+                b.addSample (0, (int) c * per + i, (float) (0.15 * env * v));
+            }
+        }
+    return b;
+}
+
+struct MidiCapture { int note; double beat; bool on; };
+
+static std::vector<MidiCapture> runPattern (Track& t, const MusicalKey& key, double beats, double spb = 1000.0)
+{
+    std::vector<MidiCapture> ev;
+    t.numPendingOffs = 0;
+    const int block = 250;   // a quarter beat per block, so events cross block edges
+    for (double b0 = 0; b0 < beats; b0 += block / spb)
+    {
+        juce::MidiBuffer mb;
+        SequencerContext c { key, b0, b0 + block / spb, spb, block, true };
+        runSequencer (t, c, mb);
+        for (const auto m : mb)
+        {
+            auto msg = m.getMessage();
+            if (msg.isNoteOnOrOff())
+                ev.push_back ({ msg.getNoteNumber(), b0 + m.samplePosition / spb, msg.isNoteOn() });
+        }
+    }
+    return ev;
+}
+
+static void musicTests()
+{
+    std::printf ("\n-- Keys, pitch shift, sequencer, arpeggiator --\n");
+    using namespace carrageenan::keys;
+
+    // Key from notes: a C major melody, then an A minor progression (Am Dm E Am)
+    {
+        std::vector<std::array<double, 3>> notes;
+        for (int n : { 60, 62, 64, 65, 67, 69, 71, 72, 67, 64, 60, 65, 62, 59, 60 }) notes.push_back ({ (double) n, 0, n == 60 || n == 67 ? 1.0 : 0.5 });
+        auto g = guessFromChroma (chromaFromNotes (notes));
+        check (g.valid && g.key == MusicalKey { 0, 0 }, ("C major melody -> " + describe (g.key)).toRawUTF8(), g.confidence);
+        notes.clear();
+        for (auto& ch : std::vector<std::vector<int>> { { 57, 60, 64 }, { 62, 65, 69 }, { 64, 68, 71 }, { 57, 60, 64 }, { 45 }, { 45 } })
+            for (int n : ch) notes.push_back ({ (double) n, 0, 1.0 });
+        g = guessFromChroma (chromaFromNotes (notes));
+        check (g.valid && g.key == MusicalKey { 9, 1 }, ("A minor chords -> " + describe (g.key)).toRawUTF8(), g.confidence);
+    }
+
+    // Key + tuning from audio: E minor chords, in tune and 30 cents flat
+    const double sr = 48000.0;
+    const std::vector<std::vector<int>> eMinor { { 40, 52, 55, 59 }, { 45, 57, 60, 64 }, { 47, 54, 59, 62 }, { 40, 52, 55, 59 }, { 48, 55, 60, 64 }, { 47, 54, 59, 63 } };
+    for (double cents : { 0.0, -30.0, 22.0 })
+    {
+        auto audio = chordAudio (eMinor, sr, 1.5, cents);
+        auto g = analyseAudio (audio, sr);
+        check (g.valid && g.key == MusicalKey { 4, 1 }, ("E minor audio (" + juce::String (cents, 0) + " cents) -> " + describe (g.key)).toRawUTF8(), g.confidence);
+        check (std::abs (g.tuningCents - cents) < 8.0, "  tuning offset measured (cents)", g.tuningCents);
+    }
+    check (semitonesBetween ({ 6, 1 }, { 4, 1 }) == -2, "F# minor acapella -> E minor song: down 2", semitonesBetween ({ 6, 1 }, { 4, 1 }));
+    check (semitonesBetween ({ 9, 0 }, { 4, 1 }) == -2, "A major -> E minor (via relative F# minor): down 2", semitonesBetween ({ 9, 0 }, { 4, 1 }));
+    check (semitonesBetween ({ 4, 1 }, { 4, 1 }) == 0, "same key: no shift", 0);
+    check (snap ({ 4, 1 }, 41) == 40 && snap ({ 4, 1 }, 42) == 42 && ! inKey ({ 4, 1 }, 44), "snap to E minor", snap ({ 4, 1 }, 41));
+
+    // Pitch shift keeps the length and moves the pitch
+    {
+        juce::AudioBuffer<float> sine (2, (int) (2.0 * sr));
+        for (int i = 0; i < sine.getNumSamples(); ++i)
+            for (int ch = 0; ch < 2; ++ch)
+                sine.setSample (ch, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * i / sr));
+        check (std::abs (pitchOf (sine, sine.getNumSamples() / 2, sr) - 220.0) < 0.3, "pitch detector reads the 220 Hz test tone", pitchOf (sine, sine.getNumSamples() / 2, sr));
+        for (double semis : { 2.0, -5.0, 0.3 })
+        {
+            juce::AudioBuffer<float> out;
+            check (pitchShiftBuffer (sine, out, sr, semis), ("pitch shift " + juce::String (semis, 1) + " semitones").toRawUTF8(), 0);
+            check (out.getNumSamples() == sine.getNumSamples(), "  same length", out.getNumSamples() - sine.getNumSamples());
+            const double expect = 220.0 * std::pow (2.0, semis / 12.0);
+            const double got = zeroCrossingHz (out, (int) (0.3 * sr), (int) (1.4 * sr), sr);
+            check (std::abs (1200.0 * std::log2 (got / expect)) < 2.0, "  new pitch within 2 cents (Hz)", got);
+            check (out.getRMSLevel (0, 10000, 60000) > 0.25f, "  level kept", out.getRMSLevel (0, 10000, 60000));
+        }
+        juce::AudioBuffer<float> tiny (1, 300), outTiny;
+        tiny.clear();
+        check (pitchShiftBuffer (tiny, outTiny, sr, 3.0) && outTiny.getNumSamples() == 300, "very short clip shifts too", 0);
+    }
+
+    const MusicalKey em { 4, 1 };
+    // Note lane: key lock, ratchet, accent, slide
+    {
+        Track t;
+        t.pattern.enabled = true;
+        t.pattern.mode = StepPattern::Mode::notes;
+        auto& lane = t.pattern.slots[0].lane;
+        lane[0].on = true; lane[0].note = 41; lane[0].accent = true;   // F -> snapped to E
+        lane[1].on = true; lane[1].note = 43; lane[1].ratchet = 3;     // G, rolled
+        lane[4].on = true; lane[4].note = 47; lane[4].slide = true;    // B slides into...
+        lane[5].on = true; lane[5].note = 50;                          // ... D
+        auto ev = runPattern (t, em, 4.0);
+        int ons = 0; for (auto& e : ev) ons += e.on;
+        check (! ev.empty() && ev[0].on && ev[0].note == 40, "key lock snaps F to E", ev.empty() ? -1 : ev[0].note);
+        int gHits = 0; for (auto& e : ev) if (e.on && e.note == 43 && e.beat >= 0.25 && e.beat < 0.5) ++gHits;
+        check (gHits == 3, "ratchet: 3 hits in one step", gHits);
+        double bOff = -1, dOn = -1;
+        for (auto& e : ev) { if (e.note == 47 && ! e.on && bOff < 0) bOff = e.beat; if (e.note == 50 && e.on && dOn < 0) dOn = e.beat; }
+        check (dOn > 0 && bOff > dOn, "slide: B still held when D starts (legato)", bOff - dOn);
+        check (ons == 6, "note-ons in one bar", ons);
+        int offs = 0; for (auto& e : ev) offs += ! e.on;
+        check (offs == ons, "every note gets a note-off", offs);
+
+        // Chance is repeatable and roughly right
+        for (auto& st : lane) { st = Step(); st.on = true; st.note = 40; st.chance = 50; }
+        auto a = runPattern (t, em, 64.0), b = runPattern (t, em, 64.0);
+        int played = 0; for (auto& e : a) played += e.on;
+        check (played > 100 && played < 156, "50% chance plays about half of 256 steps", played);
+        bool same = a.size() == b.size();
+        for (size_t i = 0; same && i < a.size(); ++i) same = a[i].note == b[i].note && std::abs (a[i].beat - b[i].beat) < 1e-9;
+        check (same, "chance is the same every render (freeze/export match)", 0);
+    }
+    // Drums: polymeter row and A/B chain
+    {
+        Track t;
+        t.pattern.enabled = true;
+        t.pattern.slots[0].drums[0][0].on = true;
+        t.pattern.rowLength[0] = 3;
+        t.pattern.slots[0].drums[1][4].on = true;
+        t.pattern.slots[1].drums[1][4].on = true;
+        t.pattern.slots[1].drums[1][4].ratchet = 2;
+        t.pattern.chain = "AB";
+        auto ev = runPattern (t, em, 8.0);
+        int kicksBar1 = 0, snaresBar1 = 0, snaresBar2 = 0;
+        for (auto& e : ev)
+            if (e.on)
+            {
+                if (e.note == 36 && e.beat < 4.0) ++kicksBar1;
+                if (e.note == 38) (e.beat < 4.0 ? snaresBar1 : snaresBar2)++;
+            }
+        check (kicksBar1 == 6, "3-step row plays 6 times in a 16-step bar", kicksBar1);
+        check (snaresBar1 == 1 && snaresBar2 == 2, "chain AB: bar 2 uses pattern B (roll)", snaresBar2);
+    }
+    // Arpeggiator: from a chord in a clip
+    {
+        Track t;
+        t.pattern.enabled = true;
+        t.pattern.mode = StepPattern::Mode::arp;
+        for (auto& st : t.pattern.slots[0].lane) { st.on = true; st.gate = 0.5f; }
+        MidiClip clip; clip.start = 0; clip.length = 4;
+        for (int n : { 64, 60, 67 }) clip.notes.push_back ({ 0.0, 4.0, n, 0.8f });
+        t.midiClips.push_back (clip);
+
+        auto notesOn = [&] () { std::vector<int> v; for (auto& e : runPattern (t, em, 4.0)) if (e.on) v.push_back (e.note); return v; };
+        t.pattern.arpOrder = StepPattern::ArpOrder::up; t.pattern.arpOctaves = 1;
+        auto v = notesOn();
+        check (v.size() == 16 && v[0] == 60 && v[1] == 64 && v[2] == 67 && v[3] == 60, "arp up: C E G C ...", (double) v.size());
+        t.pattern.arpOrder = StepPattern::ArpOrder::upDown; t.pattern.arpOctaves = 2;
+        v = notesOn();
+        const std::vector<int> want { 60, 64, 67, 72, 76, 79, 76, 72, 67, 64, 60, 64 };
+        check (v.size() >= want.size() && std::equal (want.begin(), want.end(), v.begin()), "arp up-down over 2 octaves", 0);
+        t.pattern.arpOrder = StepPattern::ArpOrder::chord; t.pattern.arpRate = 0; t.pattern.arpOctaves = 1;
+        v = notesOn();
+        check (v.size() == 24, "arp chord at 1/8: 8 stabs x 3 notes", (double) v.size());
+        t.pattern.arpOrder = StepPattern::ArpOrder::up; t.pattern.arpRate = 2; t.pattern.arpOctaves = 1;
+        v = notesOn();
+        check (v.size() == 24, "arp 1/16 triplets: 24 notes per bar", (double) v.size());
+        t.midiClips.clear();
+        t.liveHeld[50] = t.liveHeld[57] = true;
+        auto live = runPattern (t, em, 1.0);
+        check (! live.empty() && live[0].note == 50, "arp plays held keyboard notes", live.empty() ? -1 : live[0].note);
+    }
+    // Every preset fills something
+    {
+        int ok = 0;
+        for (int i = 0; i < (int) patternPresets().size(); ++i)
+        {
+            Track t;
+            applyPreset (t.pattern, i, em);
+            if (t.pattern.mode == StepPattern::Mode::arp)
+            {
+                MidiClip clip; clip.start = 0; clip.length = 4;
+                for (int n : { 52, 55, 59 }) clip.notes.push_back ({ 0.0, 4.0, n, 0.8f });
+                t.midiClips.push_back (clip);
+            }
+            int ons = 0; for (auto& e : runPattern (t, em, 4.0)) ons += e.on;
+            if (ons > 0) ++ok; else std::printf ("  preset made no notes: %s\n", patternPresets()[(size_t) i].name);
+        }
+        check (ok == (int) patternPresets().size(), "all genre presets play", ok);
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
+    musicTests();
     Engine e;
     e.newProject();
     e.bpm = 125.0;
@@ -41,8 +274,8 @@ int main()
     auto* drums = e.addTrack (TrackType::instrument, "Drums");
     juce::String err;
     check (e.setInstrument (drums->id, builtin ("drums"), err), "load Drum Machine", 0);
-    for (int s = 0; s < 16; s += 4) drums->pattern.steps[0][s] = true;   // four on the floor
-    drums->pattern.steps[1][4] = drums->pattern.steps[1][12] = true;      // snare 2 & 4
+    for (int s = 0; s < 16; s += 4) drums->pattern.slots[0].drums[0][s].on = true;   // four on the floor
+    drums->pattern.slots[0].drums[1][4].on = drums->pattern.slots[0].drums[1][12].on = true;      // snare 2 & 4
     drums->pattern.enabled = true;
 
     // Bass track with a MIDI clip + effects
@@ -187,11 +420,11 @@ int main()
         check (e.findTrack (drumsId) == nullptr && e.tracks.size() == 2, "track deleted", (double) e.tracks.size());
         e.undo();
         auto* dt = e.findTrack (drumsId);
-        check (dt != nullptr && e.indexOfTrack (drumsId) == 0 && dt->instrument.instance.get() == drumInst && dt->pattern.steps[1][12],
+        check (dt != nullptr && e.indexOfTrack (drumsId) == 0 && dt->instrument.instance.get() == drumInst && dt->pattern.slots[0].drums[1][12].on,
                "undo delete track restores it in place with its instrument and pattern", 0);
 
         // steps, notes and tempo
-        { Engine::ScopedEdit ed (e, "Steps"); dt->pattern.steps[2][3] = true; }
+        { Engine::ScopedEdit ed (e, "Steps"); dt->pattern.slots[0].drums[2][3].on = true; }
         { Engine::ScopedEdit ed (e, "Add note"); e.findTrack (bassId)->midiClips[0].notes.push_back ({ 1.0, 0.5, 40, 0.8f }); }
         e.checkpointCoalesced ("bpm", "Tempo"); e.bpm = 130.0;
         e.checkpointCoalesced ("bpm", "Tempo"); e.bpm = 140.0;   // same slider move
@@ -200,7 +433,7 @@ int main()
         e.undo();
         check (e.findTrack (bassId)->midiClips[0].notes.size() == 64, "undo add note", (double) e.findTrack (bassId)->midiClips[0].notes.size());
         e.undo();
-        check (! e.findTrack (drumsId)->pattern.steps[2][3], "undo step toggle", 0);
+        check (! e.findTrack (drumsId)->pattern.slots[0].drums[2][3].on, "undo step toggle", 0);
 
         // a new edit clears redo
         e.redo();
@@ -322,13 +555,87 @@ int main()
     check (e2.tracks.size() == 3, "3 tracks restored", (double) e2.tracks.size());
     if (e2.tracks.size() == 3)
     {
-        check (e2.tracks[0]->pattern.steps[1][12], "step pattern restored", 0);
+        check (e2.tracks[0]->pattern.slots[0].drums[1][12].on, "step pattern restored", 0);
         check (e2.tracks[1]->midiClips.size() == 1 && e2.tracks[1]->midiClips[0].notes.size() == 64, "MIDI notes restored", 0);
         check (e2.tracks[1]->effects.size() == 2 && e2.tracks[1]->effects[1].instance != nullptr, "effects re-created", 0);
         check (e2.tracks[2]->audioClips.size() == 1 && e2.tracks[2]->audioClips[0].buffer != nullptr, "audio clip reloaded", 0);
         check (std::abs (e2.bpm.load() - 125.0) < 0.01, "tempo restored", e2.bpm.load());
         check (e2.tracks[1]->duckSourceId == e2.tracks[0]->id, "sidechain restored (points at the drums)", 0);
         check (e2.tracks[1]->frozen && e2.tracks[1]->frozenAudio.buffer != nullptr, "frozen track restored with its audio", 0);
+    }
+
+    // Song key, sequencer settings and clip pitch survive save + load (and undo)
+    {
+        Engine em;
+        em.newProject();
+        em.songKey = { 4, 1 };
+        auto* t = em.addTrack (TrackType::instrument, "Seq");
+        juce::String perr;
+        em.setInstrument (t->id, builtin ("bass"), perr);
+        applyPreset (t->pattern, 10, em.songKey);   // acid line with slides
+        t->pattern.chain = "AAAB";
+        t->pattern.slots[1].lane[3].ratchet = 4;
+        t->pattern.slots[1].lane[3].chance = 40;
+        t->pattern.rowLength[2] = 5;
+        const int seqId = t->id;
+        juce::AudioBuffer<float> out1;
+        check (em.renderOffline (0, 16, 0.5, out1, {}), "render a sequenced bass line", 0);
+        check (out1.getRMSLevel (0, 0, out1.getNumSamples()) > 0.02f, "  and it makes sound", out1.getRMSLevel (0, 0, out1.getNumSamples()));
+        juce::AudioBuffer<float> out1b;
+        em.renderOffline (0, 16, 0.5, out1b, {});
+        double diff = 0;
+        for (int i = 0; i < out1.getNumSamples(); ++i) diff = juce::jmax (diff, (double) std::abs (out1.getSample (0, i) - out1b.getSample (0, i)));
+        check (diff < 1.0e-4, "  two renders are identical", diff);
+
+        auto tone = em.audioFolder();
+        tone.createDirectory();
+        auto toneFile = tone.getChildFile ("tone220.wav");
+        {
+            juce::AudioBuffer<float> b (1, 48000 * 2);
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * i / 48000.0));
+            std::unique_ptr<juce::OutputStream> os (toneFile.createOutputStream().release());
+            juce::WavAudioFormat wav;
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (48000).withNumChannels (1).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        auto* a = em.addTrack (TrackType::audio, "Acapella");
+        check (em.addAudioClipFromFile (*a, toneFile, 0.0, true, perr), "import clip for pitch test", 0);
+        const int aId = a->id;
+        auto shifted = Engine::makeShiftedAudio (a->audioClips[0], em.getSampleRate(), 3.0f, -20.0f, {});
+        check (shifted != nullptr && em.applyClipPitch (aId, 0, 3.0f, -20.0f, shifted), "shift clip +3 semitones -20 cents", 0);
+        const double expect = 220.0 * std::pow (2.0, 2.8 / 12.0);
+        check (std::abs (pitchOf (*em.findTrack (aId)->audioClips[0].buffer, 30000, em.getSampleRate()) - expect) < expect * 0.004, "  clip plays at the new pitch", expect);
+        auto g = Engine::analyseClip (em.findTrack (aId)->audioClips[0]);
+        check (g.valid && std::abs (g.tuningCents) < 8.0, "  key analysis reads the original (unshifted) audio", g.tuningCents);
+        em.undo();
+        check (em.findTrack (aId)->audioClips[0].pitchSemitones == 0.0f && em.findTrack (aId)->audioClips[0].original == nullptr, "  pitch shift is undoable", 0);
+        em.redo();
+
+        auto song = em.projectFolder.getChildFile ("keys.carrageenan");
+        check (em.saveProject (song), "save song with key, sequencer and pitch", 0);
+        Engine em2;
+        check (em2.loadProject (song, perr), "load it", 0);
+        check (em2.songKey == MusicalKey { 4, 1 }, "song key restored", em2.songKey.root);
+        if (em2.tracks.size() == 2)
+        {
+            auto& p = em2.tracks[0]->pattern;
+            check (p.mode == StepPattern::Mode::notes && p.chain == "AAAB" && p.rowLength[2] == 5, "sequencer mode, chain, row length restored", 0);
+            check (p.slots[1].lane[3].ratchet == 4 && p.slots[1].lane[3].chance == 40 && p.slots[0].lane[1].slide, "steps restored (roll, chance, slide)", 0);
+            auto& c = em2.tracks[1]->audioClips[0];
+            check (std::abs (c.pitchSemitones - 3.0f) < 0.01f && c.original != nullptr, "clip pitch restored and re-applied", c.pitchSemitones);
+            check (std::abs (pitchOf (*c.buffer, 30000, em2.getSampleRate()) - expect) < expect * 0.004, "  reloaded clip plays at the shifted pitch", 0);
+            juce::AudioBuffer<float> out2;
+            em2.renderOffline (0, 16, 0.5, out2, {}, em2.tracks[0]->id);
+            juce::AudioBuffer<float> out1only;
+            em.renderOffline (0, 16, 0.5, out1only, {}, seqId);
+            double d2 = 0;
+            for (int i = 0; i < juce::jmin (out2.getNumSamples(), out1only.getNumSamples()); ++i)
+                d2 = juce::jmax (d2, (double) std::abs (out2.getSample (0, i) - out1only.getSample (0, i)));
+            check (d2 < 1.0e-3, "reloaded sequencer track sounds the same", d2);
+        }
+        else
+            check (false, "two tracks restored", (double) em2.tracks.size());
+        em.projectFolder.deleteRecursively();
     }
 
    #if JUCE_PLUGINHOST_VST && defined (CARRAGEENAN_TEST_VST2_DIR)

@@ -1,5 +1,6 @@
 #pragma once
 #include "Model.h"
+#include "MusicKey.h"
 
 namespace carrageenan
 {
@@ -87,12 +88,22 @@ public:
 
     // Audio clips
     bool addAudioClipFromFile (Track&, const juce::File& file, double startBeat, bool copyIntoProject, juce::String& error);
-    void loadClipAudio (AudioClip&); // (re)loads + resamples to the engine rate
+    void loadClipAudio (AudioClip&); // (re)loads + resamples to the engine rate (and applies its pitch shift)
+
+    // ---- Keys and pitch (remixes) ----
+    keys::Guess guessKeyFromSong() const;                 // from the MIDI notes and sequencer lines (drums left out)
+    static keys::Guess analyseClip (const AudioClip&);    // the clip's own audio, before any pitch shift
+    // Pitch shift: work out the new audio on any thread with makeShiftedAudio, then apply it
+    // on the message thread (one undo step).
+    static std::shared_ptr<juce::AudioBuffer<float>> makeShiftedAudio (const AudioClip&, double sampleRate, float semitones, float cents,
+                                                                      std::function<bool (double)> progress);
+    bool applyClipPitch (int trackId, int clipIndex, float semitones, float cents, std::shared_ptr<juce::AudioBuffer<float>> shifted);
 
     // --- Transport --------------------------------------------------------------
     std::atomic<bool> playing { false }, recording { false }, looping { false }, metronome { false }, countIn { false };
     std::atomic<double> bpm { 120.0 };
     std::atomic<double> loopStart { 0.0 }, loopEnd { 16.0 };
+    MusicalKey songKey;                     // edit with ScopedEdit (the sequencer reads it)
     std::atomic<float> masterVolumeDb { 0.0f };
     std::atomic<float> masterMeterL { 0.0f }, masterMeterR { 0.0f };
     std::atomic<bool> masterClipped { false };
@@ -194,6 +205,7 @@ private:
     {
         juce::String name;
         double bpm = 120, loopStart = 0, loopEnd = 16;
+        MusicalKey key;
         bool looping = false;
         float masterVolumeDb = 0;
         int selectedTrack = 0;

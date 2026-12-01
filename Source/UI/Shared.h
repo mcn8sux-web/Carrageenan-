@@ -1,6 +1,7 @@
 #pragma once
 #include "Engine/Engine.h"
 #include "Engine/BuiltinPlugins.h"
+#include "Engine/Sequencer.h"
 
 namespace carrageenan
 {
@@ -78,5 +79,16 @@ bool loadEffectWithFeedback (AppContext&, int trackId, int slot, const juce::Plu
 void stopStealingFocus (juce::Component&);
 
 juce::String beatsToText (double beats);   // "005.2.1"
+
+// Drum parts don't follow the song key (their notes pick drum sounds, not pitches)
+inline bool trackUsesKey (const Track& t)
+{
+    return t.type == TrackType::instrument
+        && ! (t.pattern.enabled && t.pattern.mode == StepPattern::Mode::drums)
+        && ! t.instrument.description.name.containsIgnoreCase ("drum");
+}
+
+// The song-key menu (top bar): pick a key, or detect it from the song's notes
+void showSongKeyMenu (AppContext&, juce::Component* target, std::function<void()> changed);
 
 } // namespace carrageenan

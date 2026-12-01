@@ -47,6 +47,8 @@ private:
     juce::TextButton toStart, stopButton, playButton, recordButton, loopButton, clickButton { "Click" };
     juce::Label position, bpmLabel;
     juce::Slider bpm;
+    juce::TextButton keyButton;
+    void updateKeyButton();
     juce::TextButton deviceButton;
 
     // views

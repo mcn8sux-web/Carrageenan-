@@ -215,9 +215,13 @@ public:
     {
         synth.allNotesOff (0, false);
         synth.setCurrentPlaybackSampleRate (sr);
-        filter.reset();
         filter.prepare ({ sr, (juce::uint32) block, 2 });
         filter.setMode (juce::dsp::LadderFilterMode::LPF24);
+        // Set the current knob values before resetting, so the filter doesn't glide in from its
+        // default on the first block (that made the first render differ from later ones)
+        filter.setCutoffFrequencyHz (cutoff->get());
+        filter.setResonance (resonance->get());
+        filter.reset();
     }
     void releaseResources() override {}
 

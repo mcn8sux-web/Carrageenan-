@@ -49,6 +49,140 @@ static PluginSlot slotFromVar (const juce::var& v)
     return slot;
 }
 
+namespace
+{
+// Step text: one token per step, e.g. "x", "X" (accent), "x3" (roll of 3), "x?60" (60% chance)
+juce::String stepsToText (const Step* steps, int count)
+{
+    juce::StringArray out;
+    for (int i = 0; i < count; ++i)
+    {
+        const auto& st = steps[i];
+        juce::String tk = st.on ? (st.accent ? "X" : "x") : ".";
+        if (st.ratchet > 1) tk << st.ratchet;
+        if (st.chance < 100) tk << "?" << st.chance;
+        out.add (tk);
+    }
+    return out.joinIntoString (" ");
+}
+
+void stepsFromText (const juce::String& text, Step* steps, int count)
+{
+    auto tokens = juce::StringArray::fromTokens (text, " ", "");
+    if (tokens.size() == 1 && ! text.containsChar (' '))   // old format: "x...x..."
+    {
+        tokens.clear();
+        for (auto ch : text) tokens.add (juce::String::charToString (ch));
+    }
+    for (int i = 0; i < count; ++i)
+    {
+        auto& st = steps[i];
+        const auto tk = i < tokens.size() ? tokens[i] : juce::String (".");
+        st.on = tk.isNotEmpty() && tk[0] != '.';
+        st.accent = tk.startsWithChar ('X');
+        const auto rest = tk.substring (1);
+        st.ratchet = juce::jlimit (1, 4, rest.upToFirstOccurrenceOf ("?", false, false).getIntValue() > 0
+                                         ? rest.upToFirstOccurrenceOf ("?", false, false).getIntValue() : 1);
+        st.chance = rest.containsChar ('?') ? juce::jlimit (0, 100, rest.fromFirstOccurrenceOf ("?", false, false).getIntValue()) : 100;
+    }
+}
+
+juce::var laneToVar (const Step* lane)
+{
+    juce::Array<juce::var> arr;
+    for (int i = 0; i < StepPattern::numSteps; ++i)
+    {
+        const auto& st = lane[i];
+        arr.add (juce::Array<juce::var> { st.on, st.note, st.gate, st.slide, st.accent, st.ratchet, st.chance });
+    }
+    return arr;
+}
+
+void laneFromVar (const juce::var& v, Step* lane)
+{
+    if (auto* arr = v.getArray())
+        for (int i = 0; i < juce::jmin (arr->size(), StepPattern::numSteps); ++i)
+        {
+            auto e = arr->getReference (i);
+            if (e.size() < 7) continue;
+            auto& st = lane[i];
+            st.on = (bool) e[0]; st.note = juce::jlimit (0, 127, (int) e[1]); st.gate = (float) e[2];
+            st.slide = (bool) e[3]; st.accent = (bool) e[4]; st.ratchet = juce::jlimit (1, 4, (int) e[5]); st.chance = juce::jlimit (0, 100, (int) e[6]);
+        }
+}
+
+juce::var patternToVar (const StepPattern& p)
+{
+    auto* po = new juce::DynamicObject();
+    po->setProperty ("enabled", p.enabled);
+    po->setProperty ("mode", (int) p.mode);
+    po->setProperty ("swing", p.swing);
+    po->setProperty ("laneLength", p.laneLength);
+    po->setProperty ("keyLock", p.keyLock);
+    po->setProperty ("seed", p.seed);
+    po->setProperty ("arpOrder", (int) p.arpOrder);
+    po->setProperty ("arpRate", p.arpRate);
+    po->setProperty ("arpOctaves", p.arpOctaves);
+    po->setProperty ("chain", p.chain);
+    juce::Array<juce::var> rows;
+    for (int r = 0; r < StepPattern::numRows; ++r)
+    {
+        auto* ro = new juce::DynamicObject();
+        ro->setProperty ("name", p.rowNames[r]);
+        ro->setProperty ("note", p.rowNotes[r]);
+        ro->setProperty ("length", p.rowLength[r]);
+        rows.add (juce::var (ro));
+    }
+    po->setProperty ("rows", rows);
+    juce::Array<juce::var> slots;
+    for (auto& slot : p.slots)
+    {
+        auto* so = new juce::DynamicObject();
+        juce::Array<juce::var> drumRows;
+        for (int r = 0; r < StepPattern::numRows; ++r)
+            drumRows.add (stepsToText (slot.drums[r], StepPattern::numSteps));
+        so->setProperty ("drums", drumRows);
+        so->setProperty ("lane", laneToVar (slot.lane));
+        slots.add (juce::var (so));
+    }
+    po->setProperty ("slots", slots);
+    return juce::var (po);
+}
+
+void patternFromVar (const juce::var& pv, StepPattern& p)
+{
+    p.enabled = (bool) pv["enabled"];
+    p.mode = (StepPattern::Mode) juce::jlimit (0, 2, (int) pv["mode"]);
+    p.swing = (float) pv["swing"];
+    if (pv.hasProperty ("laneLength")) p.laneLength = juce::jlimit (1, 16, (int) pv["laneLength"]);
+    if (pv.hasProperty ("keyLock"))    p.keyLock = (bool) pv["keyLock"];
+    if (pv.hasProperty ("seed"))       p.seed = (int) pv["seed"];
+    p.arpOrder = (StepPattern::ArpOrder) juce::jlimit (0, 5, (int) pv["arpOrder"]);
+    if (pv.hasProperty ("arpRate"))    p.arpRate = juce::jlimit (0, 3, (int) pv["arpRate"]);
+    if (pv.hasProperty ("arpOctaves")) p.arpOctaves = juce::jlimit (1, 4, (int) pv["arpOctaves"]);
+    if (pv.hasProperty ("chain"))      p.chain = pv["chain"].toString();
+    if (auto* rows = pv["rows"].getArray())
+        for (int r = 0; r < juce::jmin (rows->size(), StepPattern::numRows); ++r)
+        {
+            auto rv = rows->getReference (r);
+            p.rowNames[r] = rv["name"].toString();
+            p.rowNotes[r] = (int) rv["note"];
+            if (rv.hasProperty ("length")) p.rowLength[r] = juce::jlimit (1, 16, (int) rv["length"]);
+            if (rv.hasProperty ("steps"))   // songs from before version 0.6
+                stepsFromText (rv["steps"].toString(), p.slots[0].drums[r], StepPattern::numSteps);
+        }
+    if (auto* slots = pv["slots"].getArray())
+        for (int i = 0; i < juce::jmin (slots->size(), StepPattern::numSlots); ++i)
+        {
+            auto sv = slots->getReference (i);
+            if (auto* dr = sv["drums"].getArray())
+                for (int r = 0; r < juce::jmin (dr->size(), StepPattern::numRows); ++r)
+                    stepsFromText (dr->getReference (r).toString(), p.slots[i].drums[r], StepPattern::numSteps);
+            laneFromVar (sv["lane"], p.slots[i].lane);
+        }
+}
+} // namespace
+
 juce::var trackToVar (const Track& t)
 {
     auto* o = new juce::DynamicObject();
@@ -77,6 +211,18 @@ juce::var trackToVar (const Track& t)
         co->setProperty ("file", c.file.getFileName()); // stored relative to the Audio folder
         co->setProperty ("start", c.start);
         co->setProperty ("offset", c.offsetSeconds);
+        if (c.pitchSemitones != 0.0f || c.pitchCents != 0.0f)
+        {
+            co->setProperty ("pitchSemitones", c.pitchSemitones);
+            co->setProperty ("pitchCents", c.pitchCents);
+        }
+        if (c.analysed)
+        {
+            co->setProperty ("keyInfo", c.keyInfo);
+            co->setProperty ("detectedRoot", c.detectedKey.root);
+            co->setProperty ("detectedScale", c.detectedKey.scale);
+            co->setProperty ("detectedTuning", c.detectedTuningCents);
+        }
         audio.add (juce::var (co));
     }
     o->setProperty ("audioClips", audio);
@@ -99,23 +245,7 @@ juce::var trackToVar (const Track& t)
     }
     o->setProperty ("midiClips", midi);
 
-    auto* po = new juce::DynamicObject();
-    po->setProperty ("enabled", t.pattern.enabled);
-    po->setProperty ("swing", t.pattern.swing);
-    juce::Array<juce::var> rows;
-    for (int r = 0; r < StepPattern::numRows; ++r)
-    {
-        juce::String bits;
-        for (int s = 0; s < StepPattern::numSteps; ++s)
-            bits << (t.pattern.steps[r][s] ? "x" : ".");
-        auto* ro = new juce::DynamicObject();
-        ro->setProperty ("name", t.pattern.rowNames[r]);
-        ro->setProperty ("note", t.pattern.rowNotes[r]);
-        ro->setProperty ("steps", bits);
-        rows.add (juce::var (ro));
-    }
-    po->setProperty ("rows", rows);
-    o->setProperty ("pattern", juce::var (po));
+    o->setProperty ("pattern", patternToVar (t.pattern));
 
     if (t.type == TrackType::instrument)
         o->setProperty ("instrument", slotToVar (t.instrument));
@@ -159,6 +289,15 @@ std::unique_ptr<Track> trackFromVar (const juce::var& v, const juce::File& proje
             c.file = audioFolder.getChildFile (cv["file"].toString());
             c.start = (double) cv["start"];
             c.offsetSeconds = (double) cv["offset"];
+            c.pitchSemitones = (float) cv["pitchSemitones"];
+            c.pitchCents = (float) cv["pitchCents"];
+            c.keyInfo = cv["keyInfo"].toString();
+            c.analysed = cv.hasProperty ("detectedRoot");
+            if (c.analysed)
+            {
+                c.detectedKey = { (int) cv["detectedRoot"], (int) cv["detectedScale"] };
+                c.detectedTuningCents = (float) cv["detectedTuning"];
+            }
             t->audioClips.push_back (std::move (c));
         }
 
@@ -176,19 +315,7 @@ std::unique_ptr<Track> trackFromVar (const juce::var& v, const juce::File& proje
             t->midiClips.push_back (std::move (c));
         }
 
-    auto pv = v["pattern"];
-    t->pattern.enabled = (bool) pv["enabled"];
-    t->pattern.swing = (float) pv["swing"];
-    if (auto* rows = pv["rows"].getArray())
-        for (int r = 0; r < juce::jmin (rows->size(), StepPattern::numRows); ++r)
-        {
-            auto rv = rows->getReference (r);
-            t->pattern.rowNames[r] = rv["name"].toString();
-            t->pattern.rowNotes[r] = (int) rv["note"];
-            auto bits = rv["steps"].toString();
-            for (int s = 0; s < StepPattern::numSteps; ++s)
-                t->pattern.steps[r][s] = bits[s] == 'x';
-        }
+    patternFromVar (v["pattern"], t->pattern);
 
     if (t->type == TrackType::instrument)
         t->instrument = slotFromVar (v["instrument"]);

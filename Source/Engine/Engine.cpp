@@ -1,5 +1,7 @@
 #include "Engine.h"
 #include "BuiltinPlugins.h"
+#include "Sequencer.h"
+#include "PitchShift.h"
 
 namespace carrageenan
 {
@@ -404,8 +406,18 @@ void Engine::loadClipAudio (AudioClip& c)
             interp.process (ratio, src.getReadPointer (ch), result->getWritePointer (ch), outLen);
         }
     }
+    c.original.reset();
     c.buffer = result;
     c.bufferRate = sampleRate;
+    if (std::abs (c.pitchSemitones) > 0.001f || std::abs (c.pitchCents) > 0.05f)
+    {
+        auto shifted = std::make_shared<juce::AudioBuffer<float>>();
+        if (pitchShiftBuffer (*result, *shifted, sampleRate, c.pitchSemitones + c.pitchCents / 100.0))
+        {
+            c.original = result;
+            c.buffer = shifted;
+        }
+    }
     if (c.name.isEmpty())
         c.name = c.file.getFileNameWithoutExtension();
 }
@@ -651,6 +663,7 @@ void Engine::newProject()
     projectFolder = defaultProjectsFolder().getChildFile (projectName);   // created on first save / recording / import
     projectFile = projectFolder.getChildFile (projectName + ".carrageenan");
     bpm = 120.0;
+    songKey = {};
     looping = false;
     loopStart = 0.0;
     loopEnd = 16.0;
@@ -666,6 +679,8 @@ bool Engine::saveProject (const juce::File& file)
     root->setProperty ("app", "Carrageenan");
     root->setProperty ("version", 1);
     root->setProperty ("bpm", bpm.load());
+    root->setProperty ("keyRoot", songKey.root);
+    root->setProperty ("keyScale", songKey.scale);
     root->setProperty ("looping", looping.load());
     root->setProperty ("loopStart", loopStart.load());
     root->setProperty ("loopEnd", loopEnd.load());
@@ -751,6 +766,9 @@ bool Engine::loadProject (const juce::File& file, juce::String& error)
     projectName = file.getFileNameWithoutExtension();
     bpm = (double) root["bpm"];
     if (bpm.load() < 20.0) bpm = 120.0;
+    songKey = {};
+    if (root.hasProperty ("keyRoot"))
+        songKey = { (int) root["keyRoot"], (int) root["keyScale"] };
     looping = (bool) root["looping"];
     loopStart = (double) root["loopStart"];
     loopEnd = (double) root["loopEnd"];
@@ -921,6 +939,10 @@ void Engine::collectMidiForTrack (Track& t, double b0, double b1, int n, bool)
     const double spb = samplesPerBeat();
     auto offsetOf = [&] (double beat) { return juce::jlimit (0, n - 1, (int) ((beat - b0) * spb)); };
 
+    // With the arpeggiator on, clip notes are what it plays from, not played directly
+    if (t.pattern.enabled && t.pattern.mode == StepPattern::Mode::arp)
+        return;
+
     for (auto& c : t.midiClips)
     {
         const double cs = c.start, ce = c.start + c.length;
@@ -938,25 +960,6 @@ void Engine::collectMidiForTrack (Track& t, double b0, double b1, int n, bool)
         }
     }
 
-    if (t.pattern.enabled)
-    {
-        const auto& p = t.pattern;
-        const juce::int64 k0 = (juce::int64) std::floor ((b0 - 0.5) * 4.0), k1 = (juce::int64) std::ceil (b1 * 4.0);
-        for (juce::int64 k = std::max<juce::int64> (0, k0); k <= k1; ++k)
-        {
-            const int step = (int) (k % StepPattern::numSteps);
-            const double beat = (double) k * 0.25 + ((k & 1) ? p.swing * 0.25 : 0.0);
-            const double off = beat + 0.2;
-            for (int r = 0; r < StepPattern::numRows; ++r)
-            {
-                if (! p.steps[r][step]) continue;
-                if (beat >= b0 && beat < b1)
-                    t.midiBuffer.addEvent (juce::MidiMessage::noteOn (1, p.rowNotes[r], 0.85f), offsetOf (beat));
-                if (off >= b0 && off < b1)
-                    t.midiBuffer.addEvent (juce::MidiMessage::noteOff (1, p.rowNotes[r]), offsetOf (off));
-            }
-        }
-    }
 }
 
 void Engine::addAudioClips (Track& t, juce::int64 startSample, int n)
@@ -1037,15 +1040,34 @@ void Engine::renderBlock (juce::AudioBuffer<float>& master, int n, const float* 
             t.midiBuffer.addEvent (juce::MidiMessage::allNotesOff (1), 0);
             t.midiBuffer.addEvent (juce::MidiMessage::allSoundOff (1), 0);
             t.needsAllNotesOff = false;
+            t.numPendingOffs = 0;
         }
 
         if (t.type == TrackType::instrument)
         {
+            const bool arp = t.pattern.enabled && t.pattern.mode == StepPattern::Mode::arp;
             if (rolling)
                 collectMidiForTrack (t, b0, b1, n, ! offline);
+            if (t.id != selected || offline)
+                t.liveHeld.fill (false);
             if (! offline && t.id == selected && ! liveMidi.isEmpty())
             {
-                t.midiBuffer.addEvents (liveMidi, 0, n, 0);
+                if (arp)
+                {
+                    // Keys you hold feed the arpeggiator instead of playing directly
+                    bool wasEmpty = true;
+                    for (auto h : t.liveHeld) if (h) { wasEmpty = false; break; }
+                    for (const auto meta : liveMidi)
+                    {
+                        auto m = meta.getMessage();
+                        if (m.isNoteOn()) t.liveHeld[(size_t) m.getNoteNumber()] = true;
+                        else if (m.isNoteOff()) t.liveHeld[(size_t) m.getNoteNumber()] = false;
+                        else t.midiBuffer.addEvent (m, meta.samplePosition);
+                    }
+                    if (wasEmpty) t.freeRunBeat = 0.0;   // start the pattern from the top when you press a chord
+                }
+                else
+                    t.midiBuffer.addEvents (liveMidi, 0, n, 0);
                 if (recording && t.armed)
                     for (const auto meta : liveMidi)
                     {
@@ -1058,6 +1080,18 @@ void Engine::renderBlock (juce::AudioBuffer<float>& master, int n, const float* 
                         midiFifo.finishedWrite (z1);
                     }
             }
+            // Step sequencer / arpeggiator
+            if (rolling)
+                runSequencer (t, { songKey, b0, b1, spb, n, true }, t.midiBuffer);
+            else if (arp && ! offline)
+            {
+                const double f0 = t.freeRunBeat, f1 = f0 + n / spb;
+                runSequencer (t, { songKey, f0, f1, spb, n, false }, t.midiBuffer);
+                t.freeRunBeat = f1;
+            }
+            else if (t.numPendingOffs > 0)
+                releaseSequencerNotes (t, t.midiBuffer);
+
             if (t.instrument.instance != nullptr && ! t.instrument.bypassed)
                 t.instrument.instance->processBlock (view, t.midiBuffer);
         }
@@ -1389,6 +1423,7 @@ Engine::Snapshot Engine::makeSnapshot (const juce::String& name)
     Snapshot s;
     s.name = name;
     s.bpm = bpm.load();
+    s.key = songKey;
     s.looping = looping.load();
     s.loopStart = loopStart.load();
     s.loopEnd = loopEnd.load();
@@ -1520,6 +1555,7 @@ void Engine::restoreSnapshot (const Snapshot& s)
     }
 
     bpm = s.bpm;
+    songKey = s.key;
     looping = s.looping;
     loopStart = s.loopStart;
     loopEnd = s.loopEnd;
@@ -1533,6 +1569,66 @@ void Engine::restoreSnapshot (const Snapshot& s)
     removed.clear();
     dirty = true;
     sendChangeMessage();
+}
+
+// ============================================================================
+//  Keys and pitch
+// ============================================================================
+keys::Guess Engine::guessKeyFromSong() const
+{
+    std::vector<std::array<double, 3>> notes;
+    juce::ScopedLock sl (lock);
+    for (auto& t : tracks)
+    {
+        if (t->type != TrackType::instrument) continue;
+        const bool drumTrack = (t->pattern.enabled && t->pattern.mode == StepPattern::Mode::drums)
+                            || t->instrument.description.name.containsIgnoreCase ("drum");
+        if (drumTrack) continue;
+        for (auto& c : t->midiClips)
+            for (auto& n : c.notes)
+                notes.push_back ({ (double) n.pitch, c.start + n.start, n.length });
+        if (t->pattern.enabled && t->pattern.mode == StepPattern::Mode::notes)
+            for (auto& slot : t->pattern.slots)
+                for (int i = 0; i < t->pattern.laneLength; ++i)
+                    if (slot.lane[i].on)
+                        notes.push_back ({ (double) slot.lane[i].note, 0.0, 0.25 * juce::jmax (0.2f, slot.lane[i].gate) });
+    }
+    return keys::guessFromChroma (keys::chromaFromNotes (notes));
+}
+
+keys::Guess Engine::analyseClip (const AudioClip& c)
+{
+    auto src = c.original != nullptr ? c.original : c.buffer;
+    if (src == nullptr || c.bufferRate <= 0) return {};
+    return keys::analyseAudio (*src, c.bufferRate);
+}
+
+std::shared_ptr<juce::AudioBuffer<float>> Engine::makeShiftedAudio (const AudioClip& c, double rate, float semitones, float cents,
+                                                                    std::function<bool (double)> progress)
+{
+    auto src = c.original != nullptr ? c.original : c.buffer;
+    if (src == nullptr) return {};
+    if (std::abs (semitones) < 0.001f && std::abs (cents) < 0.05f)
+        return src;   // back to the original
+    auto out = std::make_shared<juce::AudioBuffer<float>>();
+    if (! pitchShiftBuffer (*src, *out, rate, semitones + cents / 100.0, std::move (progress)))
+        return {};
+    return out;
+}
+
+bool Engine::applyClipPitch (int trackId, int clipIndex, float semitones, float cents, std::shared_ptr<juce::AudioBuffer<float>> shifted)
+{
+    auto* t = findTrack (trackId);
+    if (t == nullptr || clipIndex < 0 || clipIndex >= (int) t->audioClips.size() || shifted == nullptr)
+        return false;
+    ScopedEdit edit (*this, "Clip pitch");
+    auto& c = t->audioClips[(size_t) clipIndex];
+    if (c.original == nullptr) c.original = c.buffer;
+    c.pitchSemitones = semitones;
+    c.pitchCents = cents;
+    c.buffer = shifted;
+    if (c.buffer == c.original) c.original.reset();
+    return true;
 }
 
 } // namespace carrageenan

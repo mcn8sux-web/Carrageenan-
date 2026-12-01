@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Carrageenan VERSION 0.5.0 LANGUAGES C CXX)
+project(Carrageenan VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,25 @@ else()
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(JUCE)
 endif()
+
+# ---------------------------------------------------------------------------
+# Signalsmith Stretch (MIT): pitch-shifts audio clips for remixes. Header-only.
+# Use local copies with CARRAGEENAN_STRETCH_DIR / CARRAGEENAN_LINEAR_DIR, otherwise download.
+# ---------------------------------------------------------------------------
+set(CARRAGEENAN_STRETCH_DIR "" CACHE PATH "Path to signalsmith-stretch 1.4.0 (optional)")
+set(CARRAGEENAN_LINEAR_DIR "" CACHE PATH "Path to signalsmith linear 0.6.4 (optional)")
+if(NOT CARRAGEENAN_STRETCH_DIR OR NOT CARRAGEENAN_LINEAR_DIR)
+    include(FetchContent)
+    # SOURCE_SUBDIR points nowhere on purpose: only the headers are needed, not their build files
+    FetchContent_Declare(sstretch GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+                         GIT_TAG 1.4.0 GIT_SHALLOW TRUE SOURCE_SUBDIR no-build)
+    FetchContent_Declare(slinear GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
+                         GIT_TAG 0.6.4 GIT_SHALLOW TRUE SOURCE_SUBDIR no-build)
+    FetchContent_MakeAvailable(sstretch slinear)
+    set(CARRAGEENAN_STRETCH_DIR ${sstretch_SOURCE_DIR})
+    set(CARRAGEENAN_LINEAR_DIR ${slinear_SOURCE_DIR})
+endif()
+set(CARRAGEENAN_STRETCH_INCLUDES ${CARRAGEENAN_STRETCH_DIR}/include ${CARRAGEENAN_LINEAR_DIR}/include)
 
 # Optional: Steinberg ASIO SDK (GPLv3 option) for low-latency audio interfaces.
 # Point this at the SDK's "common" folder (the one containing iasiodrv.h).
@@ -55,7 +74,7 @@ endif()
 juce_add_gui_app(Carrageenan
     PRODUCT_NAME "Carrageenan"
     COMPANY_NAME "IMN8"
-    VERSION 0.5.0
+    VERSION 0.6.0
     ICON_BIG ${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon.png)
 
 target_sources(Carrageenan PRIVATE
@@ -67,6 +86,9 @@ target_sources(Carrageenan PRIVATE
     Source/Engine/ExportDsp.cpp
     Source/Engine/PitchDetector.cpp
     Source/Engine/Mp3Writer.cpp
+    Source/Engine/MusicKey.cpp
+    Source/Engine/PitchShift.cpp
+    Source/Engine/Sequencer.cpp
     Source/UI/MainComponent.cpp
     Source/UI/ArrangeView.cpp
     Source/UI/MixerView.cpp
@@ -75,7 +97,10 @@ target_sources(Carrageenan PRIVATE
     Source/UI/Dialogs.cpp
     Source/UI/Tuner.cpp)
 
-target_include_directories(Carrageenan PRIVATE Source)
+target_include_directories(Carrageenan PRIVATE Source ${CARRAGEENAN_STRETCH_INCLUDES})
+if(MSVC)
+    set_source_files_properties(Source/Engine/PitchShift.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+endif()
 
 target_compile_definitions(Carrageenan PRIVATE
     JUCE_WEB_BROWSER=0
@@ -131,8 +156,9 @@ if(CARRAGEENAN_BUILD_TESTS)
     juce_add_console_app(CarrageenanEngineTests PRODUCT_NAME "CarrageenanEngineTests")
     target_sources(CarrageenanEngineTests PRIVATE Tests/EngineTests.cpp
         Source/Engine/Model.cpp Source/Engine/Engine.cpp Source/Engine/BuiltinPlugins.cpp
-        Source/Engine/Export.cpp Source/Engine/ExportDsp.cpp Source/Engine/PitchDetector.cpp Source/Engine/Mp3Writer.cpp)
-    target_include_directories(CarrageenanEngineTests PRIVATE Source)
+        Source/Engine/Export.cpp Source/Engine/ExportDsp.cpp Source/Engine/PitchDetector.cpp Source/Engine/Mp3Writer.cpp
+        Source/Engine/MusicKey.cpp Source/Engine/PitchShift.cpp Source/Engine/Sequencer.cpp)
+    target_include_directories(CarrageenanEngineTests PRIVATE Source ${CARRAGEENAN_STRETCH_INCLUDES})
     target_compile_definitions(CarrageenanEngineTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_USE_OGGVORBIS=1)
     target_link_libraries(CarrageenanEngineTests PRIVATE juce::juce_audio_utils juce::juce_audio_processors

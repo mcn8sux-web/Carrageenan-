@@ -7,7 +7,7 @@ down simply, without Reason's technical bloat.
 It runs on a Windows laptop, at home or on the road. It records audio, hosts your VST3
 instruments and effects, and exports WAV and MP3 files that can't clip.
 
-Version 0.5, made for personal use. Older `.carryon` songs still open.
+Version 0.6, made for personal use. Older `.carryon` songs still open.
 
 ---
 
@@ -58,7 +58,7 @@ When the code changes, upload the changed files the same way and a new build sta
 | **Arrange** | Your tracks and clips on a timeline. Drag clips to move them. **Double-click** an instrument lane to make a MIDI clip, and double-click a clip to edit its notes. **Drop audio files** (WAV/AIFF/FLAC/OGG/MP3) or **.mid** files in. Dropping several files at once (stems) gives each its own track. Click the ruler to move the playhead, and **Shift-drag** the ruler to set the loop. |
 | **Mixer** | Volume, pan, mute and solo, the **instrument slot** and **effect slots** (click a slot to open, bypass, replace, move or remove it), level meters, and a master clip light. |
 | **Piano roll** | Click to add notes (drag to make them longer), drag to move, and right-click or double-click to delete. Includes snap, quantize, velocity and clip length. |
-| **Steps** | A 16-step drum grid for the selected instrument track. Click or drag-paint hits, add swing and rename rows. The rows use General MIDI drum notes, so most VST3 drum plugins work too. |
+| **Steps** | The step sequencer for the selected instrument track: drums, a bass/lead line, or an arpeggiator (see below). |
 
 ### Recording
 - **Audio:** press **R** on a track header to arm it. Use the **...** menu on the track to
@@ -126,10 +126,62 @@ When the code changes, upload the changed files the same way and a new build sta
 - They're 32-bit float WAV, so they can't clip. The range options (loop or first 8/12/16 bars)
   apply to stems too.
 
+### Step sequencer (drums, bass lines, arpeggiator)
+Open **Steps** with an instrument track selected. Pick what the track does at the top:
+- **Drums:** six rows of 16 steps (General MIDI notes, so most drum plugins work).
+  Right-click or Shift-click a step for an **accent**. Each row has its own **length**: a 12-step
+  hat row against 16-step kicks drifts in and out of phase, a classic industrial trick.
+- **Notes:** a bass or lead line, one note per step, shown on a 2-octave grid shaded by the song
+  key. With **Key lock** on, every note lands in the key, and if you change the song key later
+  the line follows. **Oct -/+** moves the whole line.
+- **Arp:** the arpeggiator. Hold a chord on the keyboard (or the laptop keys), or draw chords in a
+  MIDI clip on the same track, and it plays them in the rhythm of the top row. Choose the order
+  (up, down, up-down, random, as played, or whole chords), speed (1/8, 1/16, 1/16 triplets,
+  1/32) and 1-4 octaves. It runs even when the song is stopped, so you can jam with it.
+
+The lane under the grid sets more per step: **Accent**, **Roll** (2-4 fast hits inside one step,
+for snare rolls and stutters), **Chance** (the step only sometimes plays, but always the same way
+each time, so exports and freezes match), and for notes **Length** and **Slide** (the note holds
+into the next one, so mono synths glide, like an acid line).
+
+**Patterns A, B and Fill:** each track has three. "Bars play" says which one each bar uses, for
+example `AAAB` or `AAAF` for a fill every fourth bar. **Copy...** copies a pattern to another
+slot so you can make a variation, and can nudge all steps left or right.
+
+**Genre presets...** has starting points for EBM, industrial, synthpop, darkwave, metal and
+hip-hop: beats, basslines (rolling 16ths, offbeat, octave, acid with slides, gallop) and arps.
+Lines are written in the song key. The electronic song templates use them too.
+
+### Song key and the key check
+The **key button** in the top bar (it shows `Em`, for example) sets the song key. It can also
+work it out from the notes you've written. With a key set:
+- The **piano roll** shades in-key rows lighter and the key note amber. Any note outside the
+  key gets a **red "!" mark**, and a red button shows how many there are. One click fixes them all
+  (each moves to the nearest in-key note). **Key lock** makes new notes snap into the key.
+- The **step sequencer** shows the key on its note grid and keeps lines in it.
+- Drum tracks are left alone (their notes pick drum sounds, not pitches).
+
+### Remixes: key and tuning of acapellas and stems
+When you drop audio in (or use Import), Carrageenan listens to it and works out its **key** and
+whether it's **in standard tuning** (A440). Old records and vinyl rips are often 20-40 cents
+off, which makes a remix sound wrong even in the right key. The result shows on the clip, e.g.
+`F# minor, tuned 30 cents flat`.
+- If it doesn't match your song, it says by how much and offers to **shift the audio** (keeping
+  its speed), **change the song key** instead, or leave it. Stems dropped together are shifted
+  together.
+- Right-click a clip > **Key and pitch** to detect again, match the song key, fix the tuning,
+  shift by any number of semitones, or go back to the original.
+- Shifting is done once, in the background, so it costs nothing during playback. It's accurate
+  to about a cent. Like any pitch shifter, big shifts (more than 3 or 4 semitones) start to
+  change the character of a voice.
+- Detection is most reliable on a single voice, bass or instrument. On a full mix it's right
+  most of the time but can mix up a minor key and its relative major (E minor and G major use
+  the same notes). When it isn't sure it shows both, and you have the final say.
+
 ### Undo
 - **Ctrl+Z** undoes and **Ctrl+Y** (or Ctrl+Shift+Z) redoes. The **Undo** and **Redo** buttons
   are at the top, and the File menu shows what will be undone.
-- Undo covers clips, notes, step patterns, tracks, mixer moves, tempo, and adding, removing
+- Undo covers clips, notes, step patterns, tracks, mixer moves, tempo, the song key, clip pitch shifts, and adding, removing
   or replacing plugins. A removed plugin comes back with all its settings.
 - One drag or one slider move counts as one undo step. Up to 100 steps are kept.
 - Starting a new song or opening one clears the history. Plugins' own knob changes are
@@ -185,10 +237,10 @@ in the download says which you have.
 - The **Reason Rack Plugin** is already installed on this laptop. It's a VST3, so your Reason
   devices and Combinator patches can run inside Carrageenan.
 
-## What's not in version 0.1 yet
+## Not in yet
 - Trimming, splitting or fading audio clips
 - Automation lanes (drawing filter sweeps over time)
-- Time-stretching, and detecting the tempo of acapellas for remixes
+- Time-stretching, and detecting the tempo of acapellas for remixes (pitch and key are done)
 - Count-in before recording
 - Comping of vocal takes (in the design mockup)
 
@@ -207,6 +259,8 @@ cmake --build build --config Release
 ```
 - JUCE 8 is downloaded automatically. Pass `-DCARRAGEENAN_JUCE_DIR=...` to use a local copy.
 - For ASIO, download Steinberg's ASIO SDK and pass `-DCARRAGEENAN_ASIO_SDK_COMMON=<sdk>\common`.
+- Pitch shifting uses Signalsmith Stretch 1.4.0 and Signalsmith Linear 0.6.4 (both MIT), downloaded
+  automatically. Pass `-DCARRAGEENAN_STRETCH_DIR=... -DCARRAGEENAN_LINEAR_DIR=...` to use local copies.
 - For VST2, clone https://git.iem.at/zmoelnig/FST.git, check out commit `647af06`, and pass
   `-DCARRAGEENAN_FST_DIR=<folder>`. The build makes a copy of its header with the speaker list
   sized the way JUCE expects. The tests then build a tiny VST2 synth and load it.
@@ -215,6 +269,6 @@ cmake --build build --config Release
 - `Tests/` contains headless tests for the export maths and the engine.
 
 **Licences:** this is personal software built on JUCE (AGPLv3 for free use) and the VST3 SDK
-(MIT). Builds with ASIO use Steinberg's ASIO SDK under GPLv3, and VST2 builds use FST (GPLv3). That's all fine for private
+(MIT). Builds with ASIO use Steinberg's ASIO SDK under GPLv3, and VST2 builds use FST (GPLv3). Pitch shifting uses Signalsmith Stretch (MIT). That's all fine for private
 use. Sharing or selling the program would mean following those licences or buying a JUCE
 licence.

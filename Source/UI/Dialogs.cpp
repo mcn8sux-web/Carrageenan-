@@ -812,38 +812,46 @@ void buildTemplate (AppContext& ctx, const juce::String& id)
         for (auto* bits : rows)
         {
             for (int s = 0; s < StepPattern::numSteps && bits[s] != 0; ++s)
-                t->pattern.steps[r][s] = bits[s] == 'x';
+                t->pattern.slots[0].drums[r][s].on = bits[s] == 'x';
             ++r;
         }
         t->pattern.enabled = true;
         t->pattern.swing = swing;
     };
-    auto bassClip = [] (Track* t, std::initializer_list<int> notes16, double bars)
+    // Sequencer starting points (see Sequencer.cpp), in the song's key
+    auto preset = [&e] (Track* t, const char* name)
     {
-        MidiClip c; c.name = "Bassline"; c.start = 0; c.length = bars * 4.0;
-        for (int bar = 0; bar < (int) bars; ++bar)
+        const auto& list = patternPresets();
+        for (int i = 0; i < (int) list.size(); ++i)
+            if (juce::String (list[(size_t) i].name) == name)
+                applyPreset (t->pattern, i, e.songKey);
+        return t;
+    };
+    auto chordClip = [] (Track* t, std::initializer_list<std::initializer_list<int>> chords)
+    {
+        MidiClip c; c.name = "Chords"; c.start = 0; c.length = 4.0 * (double) chords.size();
+        int bar = 0;
+        for (auto& ch : chords)
         {
-            int i = 0;
-            for (int n : notes16)
-            {
-                if (n > 0) c.notes.push_back ({ bar * 4.0 + i * 0.25, 0.22, n, 0.85f });
-                ++i;
-            }
+            for (int n : ch) c.notes.push_back ({ bar * 4.0, 4.0, n, 0.8f });
+            ++bar;
         }
         t->midiClips.push_back (std::move (c));
     };
+    if (id != "empty" && id != "remix")
+        e.songKey = { 4, 1 };   // E minor: the natural key for guitars tuned to E, and very common in EBM
 
     if (id == "empty")
         audio ("Audio 1", {});
     else if (id == "quick")
     {
-        pattern (inst ("Drums", "drums", {}), { "x...x...x...x...", "....x.......x...", "", "x.x.x.x.x.x.x.x." }, 0.0f);
+        preset (inst ("Drums", "drums", {}), "EBM / body music beat");
         inst ("Keys", "keys", { "reverb" });
     }
     else if (id == "hiphop")
     {
         audio ("Sample Chop", { "eq", "bitcrusher" });
-        pattern (inst ("Drums", "drums", { "compressor" }), { "x......x..x.....", "....x.......x...", "", "x.x.x.x.x.x.xxx." }, 0.16f);
+        preset (inst ("Drums", "drums", { "compressor" }), "Hip-hop boom bap");
         inst ("Bass", "bass", { "distortion" });
         auto* v = audio ("Lead Vocal", { "eq", "compressor" });
         v->monitor = false;
@@ -857,19 +865,19 @@ void buildTemplate (AppContext& ctx, const juce::String& id)
         if (doom) audio ("Ambient Gtr", { "chorus", "delay", "reverb" });
         else      audio ("Lead Gtr", { "eq", "distortion", "delay" });
         audio ("Bass DI", { "compressor", "distortion" });
-        pattern (inst ("Drums", "drums", { "compressor", "reverb" }),
-                 doom ? std::initializer_list<const char*> { "x.......x.......", "........x.......", "", "x...x...x...x..." }
-                      : std::initializer_list<const char*> { "xxxxxxxxxxxxxxxx", "....x.......x...", "", "x.x.x.x.x.x.x.x." }, 0.0f);
+        auto* drums = inst ("Drums", "drums", { "compressor", "reverb" });
+        if (doom) pattern (drums, { "x.......x.......", "........x.......", "", "x...x...x...x..." }, 0.0f);
+        else      preset (drums, "Metal double kick");
         audio ("Vocals", { "eq", "compressor", "reverb" });
     }
     else if (id == "ebm" || id == "industrial")
     {
         const bool ind = id == "industrial";
-        pattern (inst (ind ? "Machine Drums" : "Drum Machine", "drums", ind ? std::initializer_list<const char*> { "distortion", "compressor" }
-                                                                           : std::initializer_list<const char*> { "compressor" }),
-                 { "x...x...x...x...", "....x.......x...", ind ? "....x..x....x..x" : "", "..x...x...x...x." }, 0.0f);
-        bassClip (inst ("Seq Bass", "bass", ind ? std::initializer_list<const char*> { "distortion" } : std::initializer_list<const char*> {}),
-                  { 33, 33, 45, 33, 33, 33, 43, 33, 29, 29, 41, 29, 31, 31, 43, 36 }, 4);
+        preset (inst (ind ? "Machine Drums" : "Drum Machine", "drums", ind ? std::initializer_list<const char*> { "distortion", "compressor" }
+                                                                          : std::initializer_list<const char*> { "compressor" }),
+                ind ? "Industrial broken beat" : "EBM / body music beat");
+        preset (inst ("Seq Bass", "bass", ind ? std::initializer_list<const char*> { "distortion" } : std::initializer_list<const char*> {}),
+                ind ? "Industrial acid line (slides)" : "EBM rolling 16th bass");
         if (ind) audio ("Guitar", { "eq", "distortion" }); else inst ("Stab Synth", "synth", { "delay" });
         if (ind) audio ("Noise / Samples", { "bitcrusher", "reverb" }); else inst ("Pad", "pad", { "chorus", "reverb" });
         audio ("Vocals", { "eq", "distortion", "delay" });
@@ -877,12 +885,15 @@ void buildTemplate (AppContext& ctx, const juce::String& id)
     else if (id == "synthpop" || id == "darkwave")
     {
         const bool dark = id == "darkwave";
-        pattern (inst ("Drum Machine", "drums", { "reverb" }),
-                 dark ? std::initializer_list<const char*> { "x.......x.......", "....x.......x...", "", "x.x.x.x.x.x.x.x." }
-                      : std::initializer_list<const char*> { "x...x...x...x...", "....x.......x...", "............x...", "xxxxxxxxxxxxxxxx" },
-                 dark ? 0.0f : 0.08f);
-        inst ("Bass", dark ? "synth" : "bass", { "chorus" });
-        if (dark) audio ("Guitar (clean)", { "chorus", "delay", "reverb" }); else inst ("Arp", "synth", { "delay" });
+        preset (inst ("Drum Machine", "drums", { "reverb" }), dark ? "Darkwave / post-punk beat" : "Synthpop beat");
+        preset (inst ("Bass", dark ? "synth" : "bass", { "chorus" }), dark ? "Offbeat bass" : "Octave bass");
+        if (dark) audio ("Guitar (clean)", { "chorus", "delay", "reverb" });
+        else
+        {
+            // Em - C - G - D, played by the arpeggiator
+            auto* arp = preset (inst ("Arp", "synth", { "delay" }), "Synthpop arp (up, 1/16)");
+            chordClip (arp, { { 52, 55, 59 }, { 48, 52, 55 }, { 50, 55, 59 }, { 50, 54, 57 } });
+        }
         inst (dark ? "Pad" : "Lead", dark ? "pad" : "synth", { "reverb" });
         audio ("Vocals", { "eq", "compressor", "reverb" });
     }
@@ -921,6 +932,284 @@ void buildTemplate (AppContext& ctx, const juce::String& id)
     e.projectFile = e.projectFolder.getChildFile (e.projectName + ".carrageenan");
     e.dirty = false;
     if (ctx.refreshAll) ctx.refreshAll();
+}
+
+
+// ============================================================================
+//  Song key, key detection and clip pitch
+// ============================================================================
+void showSongKeyMenu (AppContext& ctx, juce::Component* target, std::function<void()> changed)
+{
+    auto& e = ctx.engine;
+    juce::PopupMenu m;
+    m.addSectionHeader ("Song key: " + keys::describe (e.songKey));
+
+    const auto guess = e.guessKeyFromSong();
+    if (guess.valid)
+    {
+        m.addItem (1, "Use the key of my notes: " + keys::describe (guess.key), guess.key != e.songKey);
+        if (guess.confidence < 0.5 && guess.runnerUp.isSet())
+            m.addItem (2, "   or: " + keys::describe (guess.runnerUp), guess.runnerUp != e.songKey);
+    }
+    else
+        m.addItem (-1, "Draw or record some notes to detect the key", false);
+
+    // Analysed audio clips (acapellas, stems)
+    juce::PopupMenu fromAudio;
+    std::vector<MusicalKey> audioKeys;
+    for (auto& t : e.tracks)
+        for (auto& c : t->audioClips)
+            if (c.analysed && c.detectedKey.isSet())
+            {
+                // the key the clip plays in now, after any shift
+                MusicalKey k = c.detectedKey;
+                k.root = ((k.root + (int) std::round (c.pitchSemitones)) % 12 + 12) % 12;
+                audioKeys.push_back (k);
+                fromAudio.addItem (100 + (int) audioKeys.size() - 1, c.name + ": " + keys::describe (k));
+            }
+    if (! audioKeys.empty())
+        m.addSubMenu ("Use the key of an audio clip", fromAudio);
+    m.addSeparator();
+
+    for (int root = 0; root < 12; ++root)
+    {
+        juce::PopupMenu sub;
+        for (int sc = 0; sc < keys::scaleNames().size(); ++sc)
+            sub.addItem (1000 + root * 20 + sc, keys::noteNames()[root] + " " + keys::scaleNames()[sc].toLowerCase(), true,
+                         e.songKey == MusicalKey { root, sc });
+        m.addSubMenu (keys::noteNames()[root], sub, true, nullptr, e.songKey.root == root);
+    }
+    m.addSeparator();
+    m.addItem (3, "No key (turn the key checks off)", e.songKey.isSet());
+
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target),
+                     [&ctx, guess, audioKeys, changed] (int r)
+    {
+        if (r == 0) return;
+        MusicalKey k = ctx.engine.songKey;
+        if (r == 1) k = guess.key;
+        else if (r == 2) k = guess.runnerUp;
+        else if (r == 3) k = {};
+        else if (r >= 1000) k = { (r - 1000) / 20, (r - 1000) % 20 };
+        else if (r >= 100 && r - 100 < (int) audioKeys.size()) k = audioKeys[(size_t) (r - 100)];
+        if (k == ctx.engine.songKey) return;
+        {
+            Engine::ScopedEdit ed (ctx.engine, "Song key");
+            ctx.engine.songKey = k;
+        }
+        if (changed) changed();
+    });
+}
+
+juce::String pitchLabel (const AudioClip& c)
+{
+    juce::String s;
+    const int st = (int) std::round (c.pitchSemitones), cents = (int) std::round (c.pitchCents);
+    if (st != 0) s << (st > 0 ? "+" : "") << st << " st";
+    if (cents != 0) s << (s.isEmpty() ? "" : " ") << (cents > 0 ? "+" : "") << cents << " c";
+    return s;
+}
+
+namespace
+{
+class ShiftJob : public juce::ThreadWithProgressWindow
+{
+public:
+    ShiftJob (Engine& e, std::vector<ClipRef> c, float st, float ct)
+        : ThreadWithProgressWindow ("Changing pitch...", true, true), engine (e), clips (std::move (c)), semis (st), cents (ct)
+    {
+        // Copy what the worker needs, so the song can't change under it
+        for (auto& ref : clips)
+            if (auto* t = engine.findTrack (ref.trackId))
+                if (ref.clipIndex >= 0 && ref.clipIndex < (int) t->audioClips.size())
+                    sources.push_back (t->audioClips[(size_t) ref.clipIndex]);
+                else sources.push_back ({});
+            else sources.push_back ({});
+    }
+    void run() override
+    {
+        for (size_t i = 0; i < sources.size(); ++i)
+        {
+            setStatusMessage ("Shifting " + sources[i].name);
+            const double base = (double) i / (double) sources.size(), span = 1.0 / (double) sources.size();
+            results.push_back (Engine::makeShiftedAudio (sources[i], engine.getSampleRate(), semis, cents,
+                                                         [this, base, span] (double p) { setProgress (base + p * span); return ! threadShouldExit(); }));
+            if (threadShouldExit()) return;
+        }
+    }
+    Engine& engine;
+    std::vector<ClipRef> clips;
+    std::vector<AudioClip> sources;
+    std::vector<std::shared_ptr<juce::AudioBuffer<float>>> results;
+    float semis, cents;
+};
+}
+
+void shiftClips (AppContext& ctx, std::vector<ClipRef> clips, float semitones, float cents)
+{
+    if (clips.empty()) return;
+    auto* job = new ShiftJob (ctx.engine, std::move (clips), semitones, cents);
+    job->launchThread();
+    struct Poll : juce::Timer
+    {
+        Poll (ShiftJob* j, AppContext& c) : job (j), ctx (c) { startTimer (100); }
+        void timerCallback() override
+        {
+            if (job->isThreadRunning()) return;
+            stopTimer();
+            if (job->results.size() == job->clips.size())
+            {
+                ctx.engine.checkpoint (job->clips.size() > 1 ? "Pitch shift clips" : "Pitch shift clip");
+                Engine::ScopedNoUndo noUndo (ctx.engine);
+                for (size_t i = 0; i < job->clips.size(); ++i)
+                    if (job->results[i] != nullptr)
+                        ctx.engine.applyClipPitch (job->clips[i].trackId, job->clips[i].clipIndex, job->semis, job->cents, job->results[i]);
+                if (ctx.refreshAll) ctx.refreshAll();
+            }
+            delete job;
+            delete this;
+        }
+        ShiftJob* job;
+        AppContext& ctx;
+    };
+    new Poll (job, ctx);
+}
+
+static AudioClip* findClip (Engine& e, ClipRef r)
+{
+    auto* t = e.findTrack (r.trackId);
+    if (t == nullptr || r.clipIndex < 0 || r.clipIndex >= (int) t->audioClips.size()) return nullptr;
+    return &t->audioClips[(size_t) r.clipIndex];
+}
+
+static void analyseOne (Engine& e, ClipRef r)
+{
+    auto* c = findClip (e, r);
+    if (c == nullptr) return;
+    const auto g = Engine::analyseClip (*c);
+    Engine::ScopedEdit ed (e, {}, false);   // analysis isn't an edit you'd want to undo
+    c->analysed = true;
+    c->detectedKey = g.valid ? g.key : MusicalKey {};
+    c->detectedTuningCents = g.valid ? (float) g.tuningCents : 0.0f;
+    c->keyInfo = keys::describeGuess (g);
+}
+
+void analyseClips (AppContext& ctx, std::vector<ClipRef> clips, bool askAboutClashes)
+{
+    auto& e = ctx.engine;
+    for (auto r : clips) analyseOne (e, r);
+    if (ctx.refreshAll) ctx.refreshAll();
+    if (! askAboutClashes) return;
+
+    // Use the first clip with a clear key (stems of one song share it)
+    const AudioClip* ref = nullptr;
+    for (auto r : clips)
+        if (auto* c = findClip (e, r))
+            if (c->detectedKey.isSet()) { ref = c; break; }
+    if (ref == nullptr) return;
+
+    const auto songKey = e.songKey;
+    const int shift = keys::semitonesBetween (ref->detectedKey, songKey);
+    const float tuningFix = std::abs (ref->detectedTuningCents) >= 10.0f ? -std::round (ref->detectedTuningCents) : 0.0f;
+    const juce::String what = clips.size() > 1 ? juce::String ((int) clips.size()) + " files" : ref->name;
+
+    juce::String msg;
+    msg << ref->name << " sounds like " << ref->keyInfo << ".\n\n";
+    if (! songKey.isSet())
+    {
+        msg << "The song has no key set yet. Set it to " << keys::describe (ref->detectedKey)
+            << ", so your parts are checked against this " << (clips.size() > 1 ? "audio?" : "clip?");
+        if (tuningFix != 0.0f)
+            msg << "\n\nIt's also " << (int) std::abs (tuningFix) << " cents off standard tuning (A440). Fix that too?";
+        // JUCE reports the first button as 1, the second as 2 (with three) and the last as 0
+        auto opts = juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("Key of the new audio")
+                        .withMessage (msg);
+        opts = tuningFix != 0.0f ? opts.withButton ("Set key + fix tuning").withButton ("Just set the key").withButton ("Leave it")
+                                 : opts.withButton ("Set the song key").withButton ("Leave it");
+        const MusicalKey k = ref->detectedKey;
+        juce::AlertWindow::showAsync (opts, [&ctx, k, clips, tuningFix] (int r)
+        {
+            if (r == 0) return;
+            { Engine::ScopedEdit ed (ctx.engine, "Song key"); ctx.engine.songKey = k; }
+            if (r == 1 && tuningFix != 0.0f) shiftClips (ctx, clips, 0.0f, tuningFix);
+            if (ctx.refreshAll) ctx.refreshAll();
+        });
+        return;
+    }
+
+    if (shift == 0 && tuningFix == 0.0f)
+        return;   // already matches: nothing to say
+
+    if (shift != 0)
+        msg << "Your song is in " << keys::describe (songKey) << ". To match, shift " << what << " "
+            << (shift > 0 ? "up " : "down ") << std::abs (shift) << " semitone" << (std::abs (shift) == 1 ? "" : "s");
+    else
+        msg << "It's in your song's key";
+    if (tuningFix != 0.0f)
+        msg << (shift != 0 ? ", and " : ", but it's ") << (int) std::abs (tuningFix) << " cents off standard tuning (A440)";
+    msg << ".";
+    if (shift != 0)
+        msg << "\n\nOr change the song to " << keys::describe (ref->detectedKey) << " instead and move your own parts.";
+
+    auto opts = juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("Key check").withMessage (msg);
+    opts = shift != 0 ? opts.withButton ("Shift the audio").withButton ("Change the song key").withButton ("Leave it")
+                      : opts.withButton ("Fix the tuning").withButton ("Leave it");
+    const MusicalKey k = ref->detectedKey;
+    juce::AlertWindow::showAsync (opts, [&ctx, clips, shift, tuningFix, k] (int r)
+    {
+        if (r == 1) shiftClips (ctx, clips, (float) shift, tuningFix);
+        else if (r == 2 && shift != 0)
+        {
+            { Engine::ScopedEdit ed (ctx.engine, "Song key"); ctx.engine.songKey = k; }
+            if (tuningFix != 0.0f) shiftClips (ctx, clips, 0.0f, tuningFix);
+            if (ctx.refreshAll) ctx.refreshAll();
+        }
+    });
+}
+
+juce::PopupMenu clipPitchMenu (AppContext& ctx, ClipRef ref)
+{
+    juce::PopupMenu m;
+    auto* c = findClip (ctx.engine, ref);
+    if (c == nullptr) return m;
+    const auto& song = ctx.engine.songKey;
+    m.addItem (1000, c->analysed ? "Detect key and tuning again (" + c->keyInfo + ")" : "Detect key and tuning");
+    if (c->analysed && c->detectedKey.isSet())
+    {
+        if (song.isSet())
+        {
+            const int shift = keys::semitonesBetween (c->detectedKey, song);
+            const int now = (int) std::round (c->pitchSemitones);
+            m.addItem (1001, shift == 0 ? "Already in the song key (" + keys::describe (song) + ")"
+                                        : "Match the song key: shift " + juce::String (shift > 0 ? "up " : "down ") + juce::String (std::abs (shift))
+                                              + " to " + keys::describe (song),
+                       shift != now);
+        }
+        m.addItem (1200, "Set the song key to " + keys::describe (c->detectedKey), c->detectedKey != song);
+        if (std::abs (c->detectedTuningCents) >= 5.0f)
+            m.addItem (1002, "Fix tuning to A440 (" + juce::String (-(int) std::round (c->detectedTuningCents)) + " cents)",
+                       std::abs (c->pitchCents + c->detectedTuningCents) > 1.0f);
+    }
+    juce::PopupMenu shifts;
+    for (int st = 12; st >= -12; --st)
+        if (st != 0)
+            shifts.addItem (1100 + st + 12, (st > 0 ? "+" : "") + juce::String (st) + " semitone" + (std::abs (st) == 1 ? "" : "s"),
+                            true, (int) std::round (c->pitchSemitones) == st);
+    m.addSubMenu ("Shift by...", shifts);
+    m.addItem (1003, "Back to the original pitch", c->pitchSemitones != 0.0f || c->pitchCents != 0.0f);
+    return m;
+}
+
+void handleClipPitchMenu (AppContext& ctx, ClipRef ref, int r)
+{
+    auto* c = findClip (ctx.engine, ref);
+    if (c == nullptr || r < 1000) return;
+    if (r == 1000) { analyseClips (ctx, { ref }, false); return; }
+    if (r == 1001) { shiftClips (ctx, { ref }, (float) keys::semitonesBetween (c->detectedKey, ctx.engine.songKey), c->pitchCents); return; }
+    if (r == 1002) { shiftClips (ctx, { ref }, c->pitchSemitones, -std::round (c->detectedTuningCents)); return; }
+    if (r == 1003) { shiftClips (ctx, { ref }, 0.0f, 0.0f); return; }
+    if (r == 1200) { { Engine::ScopedEdit ed (ctx.engine, "Song key"); ctx.engine.songKey = c->detectedKey; } if (ctx.refreshAll) ctx.refreshAll(); return; }
+    if (r >= 1100 && r <= 1124) { shiftClips (ctx, { ref }, (float) (r - 1112), c->pitchCents); return; }
 }
 
 } // namespace carrageenan

@@ -104,6 +104,10 @@ MainComponent::MainComponent (Engine& e)
         arrange->repaintLanes();
     };
 
+    addAndMakeVisible (keyButton);
+    keyButton.setTooltip ("Song key: the piano roll and step sequencer follow it, and imported audio is checked against it");
+    keyButton.onClick = [this] { showSongKeyMenu (ctx, &keyButton, [this] { refreshAll(); }); };
+
     addAndMakeVisible (deviceButton);
     deviceButton.setColour (juce::TextButton::textColourOffId, theme::muted);
     deviceButton.onClick = [this] { showAudioSetup (ctx); };
@@ -167,10 +171,26 @@ void MainComponent::refreshAll()
     pianoRoll->refresh();
     stepView->refresh();
     bpm.setValue (engine.bpm.load(), juce::dontSendNotification);
+    updateKeyButton();
     loopButton.setToggleState (engine.looping, juce::dontSendNotification);
     stopStealingFocus (*this);
     setWantsKeyboardFocus (true);   // the main window itself keeps the keys (for shortcuts and laptop notes)
     grabKeyboardFocus();
+}
+
+void MainComponent::updateKeyButton()
+{
+    const auto& k = engine.songKey;
+    juce::String text = "Key";
+    if (k.isSet())
+    {
+        text = keys::noteNames()[k.root];
+        if (k.scale == 0) {}
+        else if (k.scale == 1) text << "m";
+        else text << " " << keys::scaleNames()[k.scale].toLowerCase().replace ("minor", "min").replace ("major", "maj");
+    }
+    keyButton.setButtonText (text);
+    keyButton.setColour (juce::TextButton::textColourOffId, k.isSet() ? theme::amber : theme::muted);
 }
 
 void MainComponent::showView (int index)
@@ -213,7 +233,7 @@ void MainComponent::resized()
     top.removeFromLeft (8);
     exportButton.setBounds (top.removeFromRight (74)); top.removeFromRight (6);
     // the transport needs ~500 px; the device box gets whatever is left
-    deviceButton.setBounds (top.removeFromRight (juce::jlimit (0, 260, top.getWidth() - 506)));
+    deviceButton.setBounds (top.removeFromRight (juce::jlimit (0, 260, top.getWidth() - 600)));
     deviceButton.setVisible (deviceButton.getWidth() > 60);
     top.removeFromRight (6);
     for (auto* b : { &toStart, &stopButton, &playButton, &recordButton, &loopButton })
@@ -225,6 +245,8 @@ void MainComponent::resized()
     position.setBounds (top.removeFromLeft (100));
     top.removeFromLeft (4);
     clickButton.setBounds (top.removeFromRight (48));
+    top.removeFromRight (4);
+    keyButton.setBounds (top.removeFromRight (juce::jlimit (56, 110, top.getWidth() - 90)));
     top.removeFromRight (4);
     bpm.setBounds (top);
 
