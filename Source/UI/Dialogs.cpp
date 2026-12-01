@@ -176,17 +176,30 @@ void choosePlugin (Engine& engine, bool instruments, juce::Component* target,
 
     juce::PopupMenu vstMenu;
     std::map<juce::String, juce::PopupMenu> byMaker;
-    for (auto& d : engine.knownPlugins.getTypes())
+    const auto types = engine.knownPlugins.getTypes();
+    auto hasVst3Twin = [&types] (const juce::PluginDescription& d)
+    {
+        for (auto& o : types)
+            if (o.pluginFormatName == "VST3" && o.name.equalsIgnoreCase (d.name)
+                && o.manufacturerName.equalsIgnoreCase (d.manufacturerName))
+                return true;
+        return false;
+    };
+    for (auto& d : types)
         if (d.isInstrument == instruments)
         {
+            const bool isVst2 = d.pluginFormatName == "VST";
+            if (isVst2 && hasVst3Twin (d))
+                continue;   // the VST3 version of the same plugin is listed instead
             choices->push_back (d);
-            byMaker[d.manufacturerName.isEmpty() ? juce::String ("Other") : d.manufacturerName].addItem ((int) choices->size(), d.name);
+            byMaker[d.manufacturerName.isEmpty() ? juce::String ("Other") : d.manufacturerName]
+                .addItem ((int) choices->size(), isVst2 ? d.name + "  (VST2)" : d.name);
         }
     if (byMaker.empty())
-        menu.addItem (-1, "No VST3 " + juce::String (instruments ? "instruments" : "effects") + " found yet - use Plugins > Scan", false, false);
+        menu.addItem (-1, "No plugin " + juce::String (instruments ? "instruments" : "effects") + " found yet - use Plugins > Scan", false, false);
     else
     {
-        menu.addSectionHeader ("Your VST3 plugins");
+        menu.addSectionHeader ("Your plugins");
         for (auto& [maker, sub] : byMaker)
             menu.addSubMenu (maker, sub);
     }
@@ -311,54 +324,82 @@ public:
     explicit PluginFolderComponent (Engine& e) : engine (e)
     {
         addAndMakeVisible (info);
-        info.setText ("Carrageenan looks for VST3 plugins in these folders. The standard Windows folder is "
-                      "C:\\Program Files\\Common Files\\VST3. Add any extra folders, then use Plugins > Scan.",
-                      juce::dontSendNotification);
+        info.setText ("VST3 folders. The standard Windows folder is C:\\Program Files\\Common Files\\VST3. "
+                      "Add any extra folders, then use Plugins > Scan.", juce::dontSendNotification);
         info.setColour (juce::Label::textColourId, theme::muted);
         addAndMakeVisible (list);
         list.setPath (engine.pluginSearchPath);
-        setSize (560, 360);
+
+        hasVst2 = engine.vst2Available();
+        addAndMakeVisible (info2);
+        info2.setText (hasVst2 ? "VST2 folders (64-bit .dll plugins). Leave out \"Program Files (x86)\": those are 32-bit "
+                                 "plugins and can't load in a 64-bit program."
+                               : "VST2 support isn't included in this build.", juce::dontSendNotification);
+        info2.setColour (juce::Label::textColourId, theme::muted);
+        if (hasVst2)
+        {
+            addAndMakeVisible (list2);
+            list2.setPath (engine.vst2SearchPath);
+        }
+        setSize (600, hasVst2 ? 560 : 400);
     }
     ~PluginFolderComponent() override
     {
         engine.pluginSearchPath = list.getPath();
+        if (hasVst2)
+            engine.vst2SearchPath = list2.getPath();
         engine.saveSettings();
     }
     void resized() override
     {
         auto r = getLocalBounds().reduced (12);
-        info.setBounds (r.removeFromTop (48));
-        list.setBounds (r);
+        if (! hasVst2)
+        {
+            info2.setBounds (r.removeFromBottom (28));
+            info.setBounds (r.removeFromTop (40));
+            list.setBounds (r);
+            return;
+        }
+        auto top = r.removeFromTop (r.getHeight() / 2);
+        info.setBounds (top.removeFromTop (40));
+        list.setBounds (top.withTrimmedBottom (8));
+        info2.setBounds (r.removeFromTop (40));
+        list2.setBounds (r);
     }
 private:
     Engine& engine;
-    juce::Label info;
-    juce::FileSearchPathListComponent list;
+    bool hasVst2 = false;
+    juce::Label info, info2;
+    juce::FileSearchPathListComponent list, list2;
 };
 
 class ScanJob : public juce::ThreadWithProgressWindow
 {
 public:
-    explicit ScanJob (Engine& e) : ThreadWithProgressWindow ("Scanning for VST3 plugins...", true, true), engine (e) {}
+    explicit ScanJob (Engine& e) : ThreadWithProgressWindow ("Scanning for plugins...", true, true), engine (e) {}
     void run() override
     {
         for (auto* format : engine.formatManager.getFormats())
         {
-            if (format->getName() != "VST3")
+            const bool vst3 = format->getName() == "VST3", vst2 = format->getName() == "VST";
+            if (! vst3 && ! vst2)
                 continue;
-            juce::PluginDirectoryScanner scanner (engine.knownPlugins, *format, engine.pluginSearchPath, true,
+            const auto& path = vst3 ? engine.pluginSearchPath : engine.vst2SearchPath;
+            if (path.getNumPaths() == 0)
+                continue;
+            juce::PluginDirectoryScanner scanner (engine.knownPlugins, *format, path, true,
                                                   engine.deadMansPedalFile(), false);
             juce::String name;
             for (;;)
             {
                 if (threadShouldExit())
                     break;
-                setStatusMessage ("Checking: " + scanner.getNextPluginFileThatWillBeScanned());
+                setStatusMessage ((vst3 ? "VST3 - " : "VST2 - ") + scanner.getNextPluginFileThatWillBeScanned());
                 if (! scanner.scanNextFile (true, name))
                     break;
                 setProgress (scanner.getProgress());
             }
-            failed = scanner.getFailedFiles();
+            failed.addArray (scanner.getFailedFiles());
         }
     }
     Engine& engine;
@@ -401,14 +442,23 @@ void scanPlugins (AppContext& ctx)
                 return;
             stopTimer();
             ctx.engine.savePluginList();
-            int inst = 0, fx = 0;
+            int inst = 0, fx = 0, v2 = 0;
             for (auto& d : ctx.engine.knownPlugins.getTypes())
+            {
                 (d.isInstrument ? inst : fx)++;
+                if (d.pluginFormatName == "VST") ++v2;
+            }
             juce::String msg;
-            msg << "Found " << inst << " instruments and " << fx << " effects.";
+            msg << "Found " << inst << " instruments and " << fx << " effects";
+            if (ctx.engine.vst2Available())
+                msg << " (" << v2 << " of them VST2)";
+            msg << ".";
             if (job->failed.size() > 0)
                 msg << "\n\nThese failed to load and have been set aside so they can't crash your songs:\n"
-                    << job->failed.joinIntoString ("\n");
+                    << job->failed.joinIntoString ("\n")
+                    << "\n\nCommon reasons: a 32-bit plugin (only 64-bit ones work), a missing licence or "
+                       "installer step, or a plugin that crashed while being checked. Install the 64-bit or VST3 "
+                       "version if there is one.";
             showMessage ("Plugin scan finished", msg);
             delete job;
             delete this;

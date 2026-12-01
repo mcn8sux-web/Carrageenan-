@@ -59,9 +59,14 @@ void Engine::initialise()
     if (pathFile.existsAsFile())
         pluginSearchPath = juce::FileSearchPath (pathFile.loadFileAsString().trim());
     if (pluginSearchPath.getNumPaths() == 0)
-        for (auto* f : formatManager.getFormats())
-            if (f->getName() == "VST3")
-                pluginSearchPath = f->getDefaultLocationsToSearch();
+        if (auto* f = findFormat ("VST3"))
+            pluginSearchPath = f->getDefaultLocationsToSearch();
+
+    auto vst2File = appDataFolder().getChildFile ("plugin-folders-vst2.txt");
+    if (vst2File.existsAsFile())
+        vst2SearchPath = juce::FileSearchPath (vst2File.loadFileAsString().trim());
+    if (vst2SearchPath.getNumPaths() == 0)
+        vst2SearchPath = defaultVst2Folders();
 
     newProject();
     deviceManager.addAudioCallback (this);
@@ -92,6 +97,7 @@ void Engine::saveSettings()
     if (auto xml = deviceManager.createStateXml())
         xml->writeTo (appDataFolder().getChildFile ("audio-device.xml"));
     appDataFolder().getChildFile ("plugin-folders.txt").replaceWithText (pluginSearchPath.toString());
+    appDataFolder().getChildFile ("plugin-folders-vst2.txt").replaceWithText (vst2SearchPath.toString());
     savePluginList();
 }
 
@@ -99,6 +105,35 @@ void Engine::savePluginList()
 {
     if (auto xml = knownPlugins.createXml())
         xml->writeTo (appDataFolder().getChildFile ("plugins.xml"));
+}
+
+juce::AudioPluginFormat* Engine::findFormat (const juce::String& name) const
+{
+    for (auto* f : formatManager.getFormats())
+        if (f->getName() == name)
+            return f;
+    return nullptr;
+}
+
+juce::FileSearchPath Engine::defaultVst2Folders()
+{
+    juce::FileSearchPath p;
+   #if JUCE_PLUGINHOST_VST
+    p = juce::VSTPluginFormat().getDefaultLocationsToSearch();   // includes the folder set in the Windows registry
+   #endif
+   #if JUCE_WINDOWS
+    // The usual 64-bit VST2 folders. "Program Files (x86)" is left out on purpose: those are
+    // 32-bit plugins, which a 64-bit program can't load.
+    for (auto* path : { "C:\\Program Files\\VSTPlugins", "C:\\Program Files\\Steinberg\\VstPlugins",
+                        "C:\\Program Files\\Common Files\\VST2", "C:\\Program Files\\Common Files\\Steinberg\\VST2",
+                        "C:\\Program Files\\Native Instruments\\VSTPlugins 64 bit" })
+        if (juce::File (path).isDirectory())
+            p.addIfNotAlreadyThere (juce::File (path));
+   #endif
+    for (int i = p.getNumPaths(); --i >= 0;)
+        if (p.getRawString (i).containsIgnoreCase ("(x86)"))
+            p.remove (i);
+    return p;
 }
 
 juce::StringArray Engine::failedPlugins() const
@@ -241,9 +276,17 @@ void Engine::instantiateTrackPlugins (Track& t)
         // Prefer the description found by the latest scan (paths may have changed).
         juce::PluginDescription desc = slot.description;
         if (! isBuiltinDescription (desc))
-            for (auto& known : knownPlugins.getTypes())
-                if (known.isDuplicateOf (desc) || (known.name == desc.name && known.manufacturerName == desc.manufacturerName))
-                    { desc = known; break; }
+        {
+            const auto types = knownPlugins.getTypes();
+            bool found = false;
+            for (auto& known : types)
+                if (known.isDuplicateOf (desc)) { desc = known; found = true; break; }
+            if (! found)   // moved since the song was saved: same plugin, same format
+                for (auto& known : types)
+                    if (known.name == desc.name && known.manufacturerName == desc.manufacturerName
+                        && known.pluginFormatName == desc.pluginFormatName)
+                        { desc = known; break; }
+        }
         slot.instance = createPlugin (desc, err);
         if (slot.instance != nullptr)
             restorePluginState (*slot.instance, slot.pendingState);

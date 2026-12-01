@@ -9,7 +9,10 @@ Checked 24 November 2026 by reading the plugin files in:
 
 For each plugin the check confirmed the format, that it's 64-bit, and that it has the VST3
 entry point. These are Windows files, so they couldn't actually be *opened* here. The real
-test is **Plugins > Scan for VST3 plugins** in Carrageenan.
+test is **Plugins > Scan** in Carrageenan.
+
+**Update for version 0.5:** Carrageenan now loads 64-bit VST2 plugins too. The table at the
+bottom has been updated.
 
 ## ✅ Will load: VST3, 64-bit
 
@@ -39,13 +42,18 @@ test is **Plugins > Scan for VST3 plugins** in Carrageenan.
 - Skip the multi-channel versions (**MXXX6in6out, MXXX6out, MSuperLooper16out,
   MSuperLooper16in16out**). Carrageenan tracks are stereo, so use the normal versions.
 
+## ✅ Now also loads (version 0.5): VST2, 64-bit
+| Plugin | Note |
+|---|---|
+| ADSR Sample Manager VST2 (`C:\Program Files\VSTPlugins`) | Loads, but the menu shows only the VST3 copy. |
+| iZotope Vocal Doubler VST2 (`C:\Program Files\Steinberg\VstPlugins`) | Same: the VST3 is listed instead. |
+
 ## ❌ Won't load
 | What | Why | What to do |
 |---|---|---|
-| ADSR Sample Manager **VST2** (`VSTPlugins\…dll`, plus a 32-bit copy in `Program Files (x86)`) | Carrageenan hosts VST3 only. Steinberg no longer licenses VST2 to new programs. | Nothing: the VST3 version above works. |
-| iZotope Vocal Doubler **VST2** (`Steinberg\VstPlugins`) | VST2 | Nothing: the VST3 version works. |
+| ADSR Sample Manager, **32-bit** copy in `Program Files (x86)` | 32-bit plugins can't load in a 64-bit program | Nothing: the VST3 works. The 64-bit VST2 in `VSTPlugins` now loads too, but is hidden behind the VST3. |
 | **Native Instruments** (Komplete Elements 7, Maschine 1.6 installers on F:) | Not installed: both NI plugin folders are empty. Those 2011-era versions also predate VST3. | If you want NI sounds, install current versions through **Native Access**, which provides VST3. |
-| **Stutter Edit** (installer on F:) | That old release is VST2/RTAS only | No fix for that version. |
+| **Stutter Edit** (installer on F:) | Not installed. That old release is VST2/RTAS only | Now worth trying: install its **64-bit VST2** and scan. If it lands in `Program Files (x86)`, that's the 32-bit one and won't load. |
 | **Graillon 2.7** and **IVGI2** (zips on F:) | Downloaded but not installed | Install them. Current downloads of both include a VST3 version, so they'll then appear in Carrageenan. |
 
 ## Also noticed

@@ -24,8 +24,19 @@ jobs:
           $h = Get-ChildItem -Path asiosdk -Recurse -Filter iasiodrv.h | Select-Object -First 1
           if ($h) { "ASIO_COMMON=$($h.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
 
+      # Optional: VST2 hosting. Steinberg no longer licenses the VST2 SDK, so this uses
+      # FST, an independent clean-room header (GPLv3), pinned to a version that's been tested.
+      # If the download fails, Carrageenan is built with VST3 only.
+      - name: Download FST header for VST2 (optional)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          git clone https://git.iem.at/zmoelnig/FST.git fst-src
+          git -C fst-src checkout 647af068765b75867e3a28b4dd8991ab9ed47f7c
+          if ($LASTEXITCODE -eq 0 -and (Test-Path fst-src\fst\fst.h)) { "FST_DIR=$((Resolve-Path fst-src).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+
       - name: Configure
-        run: cmake -S . -B build -A x64 -DCARRAGEENAN_BUILD_TESTS=ON -DCARRAGEENAN_ASIO_SDK_COMMON="${{ env.ASIO_COMMON }}"
+        run: cmake -S . -B build -A x64 -DCARRAGEENAN_BUILD_TESTS=ON -DCARRAGEENAN_ASIO_SDK_COMMON="${{ env.ASIO_COMMON }}" -DCARRAGEENAN_FST_DIR="${{ env.FST_DIR }}"
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -33,7 +44,7 @@ jobs:
       - name: Test the safe-export maths
         run: build\CarrageenanTests_artefacts\Release\CarrageenanTests.exe
 
-      - name: Test the engine (song, plugins, export, MP3, save/load)
+      - name: Test the engine (song, plugins, VST2, export, MP3, save/load)
         run: build\CarrageenanEngineTests_artefacts\Release\CarrageenanEngineTests.exe
 
       - name: Package
@@ -43,7 +54,8 @@ jobs:
           Copy-Item "build\Carrageenan_artefacts\Release\Carrageenan.exe" dist\
           Copy-Item README.md dist\
           $asio = if ("${{ env.ASIO_COMMON }}") { "with ASIO" } else { "without ASIO (WASAPI/DirectSound only)" }
-          "Built $(Get-Date -Format 'yyyy-MM-dd HH:mm') from commit ${{ github.sha }} - $asio" | Out-File dist\BUILD-INFO.txt
+          $vst2 = if ("${{ env.FST_DIR }}") { "VST3 + VST2" } else { "VST3 only" }
+          "Built $(Get-Date -Format 'yyyy-MM-dd HH:mm') from commit ${{ github.sha }} - $asio - $vst2" | Out-File dist\BUILD-INFO.txt
           Compress-Archive -Path dist\* -DestinationPath Carrageenan-Windows.zip -Force
 
       - name: Upload the program

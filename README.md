@@ -7,7 +7,7 @@ down simply, without Reason's technical bloat.
 It runs on a Windows laptop, at home or on the road. It records audio, hosts your VST3
 instruments and effects, and exports WAV and MP3 files that can't clip.
 
-Version 0.4, made for personal use. Older `.carryon` songs still open.
+Version 0.5, made for personal use. Older `.carryon` songs still open.
 
 ---
 
@@ -158,7 +158,26 @@ MP3s use the encoder built into Windows, so nothing extra is needed.
 
 ## Your plugins
 `PLUGIN-CHECK.md` lists which plugins on this laptop Carrageenan can load. In short: all your
-VST3s work (Reason Rack Plugin, u-he, Melda, iZotope, Acon, ADSR), but VST2 plugins don't.
+VST3s work (Reason Rack Plugin, u-he, Melda, iZotope, Acon, ADSR), and so do 64-bit VST2s.
+
+### VST2 plugins
+Carrageenan loads VST2 plugins (`.dll` files) as well as VST3.
+- **Plugins > Plugin folders...** has a second list for VST2 folders. The usual ones
+  (`C:\Program Files\VSTPlugins`, `C:\Program Files\Steinberg\VstPlugins` and the Native
+  Instruments 64-bit folder) are added for you. Then use **Plugins > Scan**.
+- VST2s show up in the plugin menus with **(VST2)** after the name. If a plugin is installed
+  as both VST2 and VST3, only the VST3 is listed. It's the newer, better-behaved version.
+- **Only 64-bit VST2s work.** Plugins in `Program Files (x86)` are 32-bit, and a 64-bit
+  program can't load them. If a scan lists a plugin as failed, look for a 64-bit or VST3
+  version from its maker.
+- Songs remember which version a track used, so a song made with a VST2 keeps using it.
+
+About the licence: Steinberg stopped licensing VST2 to new programs in 2018. Carrageenan uses
+**FST**, an independent, open-source (GPLv3) re-creation of the VST2 interface, so no
+Steinberg code is involved. That's fine for your own use. If you ever wanted to *sell*
+Carrageenan, VST2 support would need a second look (and the ASIO and JUCE licences too).
+If the build server can't download FST, the program is built with VST3 only; `BUILD-INFO.txt`
+in the download says which you have.
 
 ## Moving from Reason
 - Carrageenan can't open `.reason` files. In Reason, export each song's mixer channels as WAV
@@ -188,11 +207,14 @@ cmake --build build --config Release
 ```
 - JUCE 8 is downloaded automatically. Pass `-DCARRAGEENAN_JUCE_DIR=...` to use a local copy.
 - For ASIO, download Steinberg's ASIO SDK and pass `-DCARRAGEENAN_ASIO_SDK_COMMON=<sdk>\common`.
+- For VST2, clone https://git.iem.at/zmoelnig/FST.git, check out commit `647af06`, and pass
+  `-DCARRAGEENAN_FST_DIR=<folder>`. The build makes a copy of its header with the speaker list
+  sized the way JUCE expects. The tests then build a tiny VST2 synth and load it.
 - `Source/Engine` holds the audio engine, built-in plugins and export. `Source/UI` holds the
   interface.
 - `Tests/` contains headless tests for the export maths and the engine.
 
 **Licences:** this is personal software built on JUCE (AGPLv3 for free use) and the VST3 SDK
-(MIT). Builds with ASIO use Steinberg's ASIO SDK under GPLv3. That's all fine for private
+(MIT). Builds with ASIO use Steinberg's ASIO SDK under GPLv3, and VST2 builds use FST (GPLv3). That's all fine for private
 use. Sharing or selling the program would mean following those licences or buying a JUCE
 licence.

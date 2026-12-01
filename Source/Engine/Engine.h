@@ -26,7 +26,11 @@ public:
     juce::AudioDeviceManager deviceManager;
     juce::AudioPluginFormatManager formatManager;
     juce::KnownPluginList knownPlugins;
-    juce::FileSearchPath pluginSearchPath;
+    juce::FileSearchPath pluginSearchPath;   // VST3 folders
+    juce::FileSearchPath vst2SearchPath;     // VST2 folders (only used when VST2 support is built in)
+    juce::AudioPluginFormat* findFormat (const juce::String& name) const;
+    bool vst2Available() const { return findFormat ("VST") != nullptr; }
+    static juce::FileSearchPath defaultVst2Folders();
     juce::File appDataFolder() const;
     juce::File deadMansPedalFile() const { return appDataFolder().getChildFile ("scan-in-progress.txt"); }
     void saveSettings();

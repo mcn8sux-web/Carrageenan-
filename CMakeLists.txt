@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Carrageenan VERSION 0.4.0 LANGUAGES C CXX)
+project(Carrageenan VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,10 +25,34 @@ endif()
 # Point this at the SDK's "common" folder (the one containing iasiodrv.h).
 set(CARRAGEENAN_ASIO_SDK_COMMON "" CACHE PATH "Path to ASIO SDK 'common' folder (optional)")
 
+# Optional: VST2 plugin hosting. Steinberg no longer licenses its VST2 SDK, so this uses
+# FST, an independent clean-room VST2 header (GPLv3, https://git.iem.at/zmoelnig/FST).
+# Point this at a checkout of FST (the folder containing fst/fst.h).
+set(CARRAGEENAN_FST_DIR "" CACHE PATH "Path to an FST checkout for VST2 hosting (optional)")
+set(CARRAGEENAN_VST2_INCLUDE "")
+if(CARRAGEENAN_FST_DIR AND EXISTS "${CARRAGEENAN_FST_DIR}/fst/fst.h")
+    message(STATUS "Carrageenan: building with VST2 support (FST header from ${CARRAGEENAN_FST_DIR})")
+    set(CARRAGEENAN_VST2_INCLUDE "${CMAKE_BINARY_DIR}/vst2-headers")
+    # FST declares the speaker list as an open-ended array, but JUCE sizes its memory for it
+    # the way the original header did (room for 8 speakers). Make a copy that matches, or JUCE
+    # writes past the end of a buffer when it asks a plugin about its channels.
+    file(READ "${CARRAGEENAN_FST_DIR}/fst/fst.h" FST_TEXT)
+    string(REPLACE "t_fstSpeakerProperties speakers[];" "t_fstSpeakerProperties speakers[8];" FST_FIXED "${FST_TEXT}")
+    if(FST_FIXED STREQUAL FST_TEXT)
+        message(FATAL_ERROR "FST header layout changed: couldn't size the speaker list. Use the pinned FST version.")
+    endif()
+    file(WRITE "${CARRAGEENAN_VST2_INCLUDE}/fst/fst.h" "${FST_FIXED}")
+    # JUCE expects the original file names; these tiny wrappers point it at FST.
+    foreach(H aeffect.h aeffectx.h)
+        file(WRITE "${CARRAGEENAN_VST2_INCLUDE}/pluginterfaces/vst2.x/${H}"
+             "#pragma once\n#ifndef FST2VST\n#define FST2VST 1\n#endif\n#ifndef FST_DONT_DEPRECATE_UNKNOWN\n#define FST_DONT_DEPRECATE_UNKNOWN 1\n#endif\n#include \"../../fst/fst.h\"\n")
+    endforeach()
+endif()
+
 juce_add_gui_app(Carrageenan
     PRODUCT_NAME "Carrageenan"
     COMPANY_NAME "IMN8"
-    VERSION 0.4.0
+    VERSION 0.5.0
     ICON_BIG ${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon.png)
 
 target_sources(Carrageenan PRIVATE
@@ -61,6 +85,11 @@ target_compile_definitions(Carrageenan PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:Carrageenan,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:Carrageenan,JUCE_VERSION>"
     JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+if(CARRAGEENAN_VST2_INCLUDE)
+    target_include_directories(Carrageenan PRIVATE ${CARRAGEENAN_VST2_INCLUDE})
+    target_compile_definitions(Carrageenan PRIVATE JUCE_PLUGINHOST_VST=1)
+endif()
 
 if(CARRAGEENAN_ASIO_SDK_COMMON)
     message(STATUS "Carrageenan: building with ASIO support from ${CARRAGEENAN_ASIO_SDK_COMMON}")
@@ -107,5 +136,19 @@ if(CARRAGEENAN_BUILD_TESTS)
         juce::juce_audio_devices juce::juce_audio_formats juce::juce_dsp juce::juce_gui_extra)
     if(WIN32)
         target_link_libraries(CarrageenanEngineTests PRIVATE mfplat mfreadwrite mfuuid ole32)
+    endif()
+    if(CARRAGEENAN_VST2_INCLUDE)
+        target_include_directories(CarrageenanEngineTests PRIVATE ${CARRAGEENAN_VST2_INCLUDE})
+        target_compile_definitions(CarrageenanEngineTests PRIVATE JUCE_PLUGINHOST_VST=1)
+        # A tiny VST2 synth built with the same header, so the tests can load a real VST2
+        add_library(CarrageenanTestVst2 MODULE Tests/TestVst2Plugin.cpp)
+        target_include_directories(CarrageenanTestVst2 PRIVATE ${CARRAGEENAN_VST2_INCLUDE})
+        set_target_properties(CarrageenanTestVst2 PROPERTIES PREFIX "" OUTPUT_NAME "CarrageenanTestVst2"
+                              LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/testvst2"
+                              LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/testvst2"
+                              LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/testvst2")
+        add_dependencies(CarrageenanEngineTests CarrageenanTestVst2)
+        target_compile_definitions(CarrageenanEngineTests PRIVATE
+            CARRAGEENAN_TEST_VST2_DIR="${CMAKE_BINARY_DIR}/testvst2")
     endif()
 endif()

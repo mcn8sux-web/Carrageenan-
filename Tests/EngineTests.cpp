@@ -54,6 +54,7 @@ int main()
     for (int i = 0; i < 64; ++i) clip.notes.push_back ({ i * 0.25, 0.2, (i % 8 == 6) ? 45 : 33, 0.9f });
     bass->midiClips.push_back (clip);
     bass->volumeDb = 6.0f; // deliberately too loud -> the export must still not clip
+    const int bassId = bass->id, drumId = drums->id;   // undo rebuilds tracks, so later code uses ids, not pointers
 
     // Audio track with a generated WAV clip (tests import + resampling from 44.1k)
     auto wavFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("carrageenan-test-tone.wav");
@@ -159,28 +160,28 @@ int main()
     // ---- Undo / redo -------------------------------------------------------
     {
         e.clearHistory();
-        auto* bt = e.findTrack (bass->id);
+        auto* bt = e.findTrack (bassId);
         { Engine::ScopedEdit ed (e, "Move clip"); bt->midiClips[0].start = 8.0; }
         { Engine::ScopedEdit ed (e, {}, false); bt->midiClips[0].start = 12.0; }   // same drag: no new step
         check (e.canUndo() && e.nextUndoName() == "Move clip", "one undo step for a whole drag", 0);
         check (e.undo(), "undo move clip", 0);
-        bt = e.findTrack (bass->id);
+        bt = e.findTrack (bassId);
         check (bt != nullptr && std::abs (bt->midiClips[0].start) < 0.001, "clip back at bar 1", bt ? bt->midiClips[0].start : -1);
         check (e.redo(), "redo", 0);
-        bt = e.findTrack (bass->id);
+        bt = e.findTrack (bassId);
         check (std::abs (bt->midiClips[0].start - 12.0) < 0.001, "redo puts it back where it was dragged", bt->midiClips[0].start);
         e.undo();
 
         // removing an effect and undoing brings back the very same plugin (settings included)
-        auto* delayBefore = e.findTrack (bass->id)->effects[1].instance.get();
-        e.removeEffect (bass->id, 1);
-        check (e.findTrack (bass->id)->effects.size() == 1, "effect removed", 0);
+        auto* delayBefore = e.findTrack (bassId)->effects[1].instance.get();
+        e.removeEffect (bassId, 1);
+        check (e.findTrack (bassId)->effects.size() == 1, "effect removed", 0);
         e.undo();
-        check (e.findTrack (bass->id)->effects.size() == 2 && e.findTrack (bass->id)->effects[1].instance.get() == delayBefore,
+        check (e.findTrack (bassId)->effects.size() == 2 && e.findTrack (bassId)->effects[1].instance.get() == delayBefore,
                "undo remove effect restores the same plugin instance", 0);
 
         // deleting a whole track
-        const int drumsId = drums->id;
+        const int drumsId = drumId;
         auto* drumInst = e.findTrack (drumsId)->instrument.instance.get();
         e.removeTrack (drumsId);
         check (e.findTrack (drumsId) == nullptr && e.tracks.size() == 2, "track deleted", (double) e.tracks.size());
@@ -191,13 +192,13 @@ int main()
 
         // steps, notes and tempo
         { Engine::ScopedEdit ed (e, "Steps"); dt->pattern.steps[2][3] = true; }
-        { Engine::ScopedEdit ed (e, "Add note"); e.findTrack (bass->id)->midiClips[0].notes.push_back ({ 1.0, 0.5, 40, 0.8f }); }
+        { Engine::ScopedEdit ed (e, "Add note"); e.findTrack (bassId)->midiClips[0].notes.push_back ({ 1.0, 0.5, 40, 0.8f }); }
         e.checkpointCoalesced ("bpm", "Tempo"); e.bpm = 130.0;
         e.checkpointCoalesced ("bpm", "Tempo"); e.bpm = 140.0;   // same slider move
         e.undo();
         check (std::abs (e.bpm.load() - 125.0) < 0.01, "undo tempo (one step for the slider move)", e.bpm.load());
         e.undo();
-        check (e.findTrack (bass->id)->midiClips[0].notes.size() == 64, "undo add note", (double) e.findTrack (bass->id)->midiClips[0].notes.size());
+        check (e.findTrack (bassId)->midiClips[0].notes.size() == 64, "undo add note", (double) e.findTrack (bassId)->midiClips[0].notes.size());
         e.undo();
         check (! e.findTrack (drumsId)->pattern.steps[2][3], "undo step toggle", 0);
 
@@ -216,8 +217,8 @@ int main()
 
     // ---- Sidechain ducking ------------------------------------------------
     {
-        auto* d = e.findTrack (drums->id);
-        auto* b = e.findTrack (bass->id);
+        auto* d = e.findTrack (drumId);
+        auto* b = e.findTrack (bassId);
         auto rmsOfOnly = [&] (int id, double fromBeat, double toBeat)
         {
             juce::AudioBuffer<float> buf;
@@ -231,9 +232,9 @@ int main()
             return buf.getRMSLevel (0, start, 1200);   // 25 ms
         };
         b->duckSourceId = 0;
-        auto plain = rmsOfOnly (bass->id, 4.0, 8.0);
+        auto plain = rmsOfOnly (bassId, 4.0, 8.0);
         { Engine::ScopedEdit ed (e, "Sidechain"); b->duckSourceId = d->id; b->duckDepth = 0.75f; b->duckReleaseMs = 150.0f; }
-        auto ducked = rmsOfOnly (bass->id, 4.0, 8.0);
+        auto ducked = rmsOfOnly (bassId, 4.0, 8.0);
         const double onKickPlain = levelAround (plain, 1.0 + 0.01), onKickDucked = levelAround (ducked, 1.0 + 0.01);
         const double betweenPlain = levelAround (plain, 1.45), betweenDucked = levelAround (ducked, 1.45);
         check (onKickDucked < onKickPlain * 0.5, "bass dips on each kick (ratio)", onKickDucked / juce::jmax (1.0e-9, onKickPlain));
@@ -241,12 +242,12 @@ int main()
         { Engine::ScopedEdit ed (e, "Mute"); d->mute = true; }
         auto ghost = rmsOfOnly (0, 4.0, 8.0);   // full mix with the drums muted
         juce::ignoreUnused (ghost);
-        auto ghostBass = rmsOfOnly (bass->id, 4.0, 8.0);
+        auto ghostBass = rmsOfOnly (bassId, 4.0, 8.0);
         check (levelAround (ghostBass, 1.01) < onKickPlain * 0.5, "muted 'ghost kick' still pumps the bass", 0);
         { Engine::ScopedEdit ed (e, "Unmute"); d->mute = false; }
         e.undo(); e.undo(); e.undo();
-        check (e.findTrack (bass->id)->duckSourceId == 0, "sidechain is undoable", 0);
-        { Engine::ScopedEdit ed (e, "Sidechain"); e.findTrack (bass->id)->duckSourceId = drums->id; }   // keep it for the save test
+        check (e.findTrack (bassId)->duckSourceId == 0, "sidechain is undoable", 0);
+        { Engine::ScopedEdit ed (e, "Sidechain"); e.findTrack (bassId)->duckSourceId = drumId; }   // keep it for the save test
     }
 
     // ---- Freeze ------------------------------------------------------------
@@ -255,10 +256,10 @@ int main()
         e.renderOffline (0, 16, 1.0, live, {});
         juce::File f;
         juce::String ferr;
-        check (e.renderFreezeFile (bass->id, f, ferr, {}), "render freeze file", 0);
+        check (e.renderFreezeFile (bassId, f, ferr, {}), "render freeze file", 0);
         if (ferr.isNotEmpty()) std::printf ("  %s\n", ferr.toRawUTF8());
-        check (e.applyFreeze (bass->id, f, ferr), "freeze bass track", 0);
-        auto* b = e.findTrack (bass->id);
+        check (e.applyFreeze (bassId, f, ferr), "freeze bass track", 0);
+        auto* b = e.findTrack (bassId);
         check (b->frozen && b->frozenAudio.buffer != nullptr, "bass is frozen", 0);
         e.renderOffline (0, 16, 1.0, frozenMix, {});
         double maxDiff = 0;
@@ -274,9 +275,9 @@ int main()
         check (again.getRMSLevel (0, 0, again.getNumSamples()) > 0.01f, "frozen track plays without running its plugins", 0);
         b->instrument.bypassed = false;
         e.undo();
-        check (! e.findTrack (bass->id)->frozen, "freeze is undoable", 0);
+        check (! e.findTrack (bassId)->frozen, "freeze is undoable", 0);
         e.redo();
-        check (e.findTrack (bass->id)->frozen, "and redoable", 0);
+        check (e.findTrack (bassId)->frozen, "and redoable", 0);
     }
 
     // ---- Stems ------------------------------------------------------------
@@ -329,6 +330,57 @@ int main()
         check (e2.tracks[1]->duckSourceId == e2.tracks[0]->id, "sidechain restored (points at the drums)", 0);
         check (e2.tracks[1]->frozen && e2.tracks[1]->frozenAudio.buffer != nullptr, "frozen track restored with its audio", 0);
     }
+
+   #if JUCE_PLUGINHOST_VST && defined (CARRAGEENAN_TEST_VST2_DIR)
+    // VST2: scan a folder, load a real VST2 instrument, play it, save and reload its settings
+    {
+        Engine ev;
+        ev.newProject();
+        check (ev.vst2Available(), "VST2 hosting is built in", 0);
+        auto* fmt = ev.findFormat ("VST");
+        juce::KnownPluginList found;
+        if (fmt != nullptr)
+        {
+            juce::PluginDirectoryScanner scanner (found, *fmt, juce::FileSearchPath (CARRAGEENAN_TEST_VST2_DIR), true, {}, false);
+            juce::String name;
+            while (scanner.scanNextFile (true, name)) {}
+            for (auto& f : scanner.getFailedFiles()) std::printf ("  scan failed: %s\n", f.toRawUTF8());
+        }
+        const auto types = found.getTypes();
+        check (types.size() == 1, "scan finds the test VST2 plugin", (double) types.size());
+        if (types.size() == 1)
+        {
+            const auto desc = types[0];
+            std::printf ("  found: %s by %s (%s)\n", desc.name.toRawUTF8(), desc.manufacturerName.toRawUTF8(), desc.pluginFormatName.toRawUTF8());
+            check (desc.isInstrument && desc.pluginFormatName == "VST", "it is listed as a VST2 instrument", 0);
+            auto* t = ev.addTrack (TrackType::instrument, "VST2 synth");
+            juce::String verr;
+            check (ev.setInstrument (t->id, desc, verr), "load the VST2 instrument on a track", 0);
+            if (verr.isNotEmpty()) std::printf ("  load message: %s\n", verr.toRawUTF8());
+            MidiClip mc; mc.start = 0; mc.length = 4;
+            mc.notes.push_back ({ 0.0, 3.0, 57, 1.0f });
+            t->midiClips.push_back (mc);
+            juce::AudioBuffer<float> vout;
+            check (ev.renderOffline (0, 4, 0.5, vout, {}), "render a song using the VST2", 0);
+            const float rms = vout.getNumSamples() > 0 ? vout.getRMSLevel (0, 0, vout.getNumSamples() / 2) : 0.0f;
+            check (rms > 0.05f, "the VST2 plays notes (level)", rms);
+
+            if (t->instrument.instance != nullptr && ! t->instrument.instance->getParameters().isEmpty())
+                t->instrument.instance->getParameters()[0]->setValueNotifyingHost (0.25f);
+            auto vsong = ev.projectFolder.getChildFile ("vst2.carrageenan");
+            check (ev.saveProject (vsong), "save a song with a VST2", 0);
+            Engine ev2;
+            check (ev2.loadProject (vsong, verr), "load it back", 0);
+            float restored = -1.0f;
+            if (ev2.tracks.size() == 1 && ev2.tracks[0]->instrument.instance != nullptr
+                && ! ev2.tracks[0]->instrument.instance->getParameters().isEmpty())
+                restored = ev2.tracks[0]->instrument.instance->getParameters()[0]->getValue();
+            check (std::abs (restored - 0.25f) < 0.01f, "VST2 settings restored (Level)", restored);
+            ev2.projectFolder.deleteRecursively();
+        }
+        ev.projectFolder.deleteRecursively();
+    }
+   #endif
 
     e.projectFolder.deleteRecursively();
     wavFile.deleteFile();

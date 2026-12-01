@@ -417,8 +417,9 @@ void MainComponent::showPluginsMenu()
     for (auto& d : engine.knownPlugins.getTypes())
         (d.isInstrument ? inst : fx)++;
     juce::PopupMenu m;
-    m.addSectionHeader (juce::String (inst) + " VST3 instruments, " + juce::String (fx) + " VST3 effects found");
-    m.addItem (1, "Scan for VST3 plugins");
+    const juce::String kinds = engine.vst2Available() ? "VST3 + VST2" : "VST3";
+    m.addSectionHeader (juce::String (inst) + " instruments, " + juce::String (fx) + " effects found (" + kinds + ")");
+    m.addItem (1, "Scan for " + kinds + " plugins");
     m.addItem (2, "Plugin folders...");
     const auto failed = engine.failedPlugins();
     if (failed.size() > 0)
