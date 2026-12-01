@@ -1,0 +1,18 @@
+name: VST2 header probe
+on:
+  push:
+    branches: [ vst2-probe ]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch FST (clean-room VST2 header, GPLv3)
+        run: |
+          git clone --depth 1 https://git.iem.at/zmoelnig/FST.git fst
+          cd fst && git log -1 --format="FST commit %H %ad" && find . -name "*.h" | sort
+      - name: Show headers
+        run: |
+          cd fst
+          for f in $(find . -path ./tests -prune -o -name "*.h" -print | sort); do echo "=====FILE $f"; cat "$f"; done
+          echo "=====END"
+          head -40 COPYING* LICENSE* README* 2>/dev/null || true
