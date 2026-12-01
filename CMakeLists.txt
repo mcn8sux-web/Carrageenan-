@@ -37,10 +37,13 @@ if(CARRAGEENAN_FST_DIR AND EXISTS "${CARRAGEENAN_FST_DIR}/fst/fst.h")
     # the way the original header did (room for 8 speakers). Make a copy that matches, or JUCE
     # writes past the end of a buffer when it asks a plugin about its channels.
     file(READ "${CARRAGEENAN_FST_DIR}/fst/fst.h" FST_TEXT)
+    # The same goes for the MIDI note-name buffer (64 characters), which JUCE keeps on the stack.
     string(REPLACE "t_fstSpeakerProperties speakers[];" "t_fstSpeakerProperties speakers[8];" FST_FIXED "${FST_TEXT}")
-    if(FST_FIXED STREQUAL FST_TEXT)
-        message(FATAL_ERROR "FST header layout changed: couldn't size the speaker list. Use the pinned FST version.")
+    string(REPLACE "char keyName[];" "char keyName[64];" FST_FIXED2 "${FST_FIXED}")
+    if(FST_FIXED STREQUAL FST_TEXT OR FST_FIXED2 STREQUAL FST_FIXED)
+        message(FATAL_ERROR "FST header layout changed: couldn't size its arrays. Use the pinned FST version.")
     endif()
+    set(FST_FIXED "${FST_FIXED2}")
     file(WRITE "${CARRAGEENAN_VST2_INCLUDE}/fst/fst.h" "${FST_FIXED}")
     # JUCE expects the original file names; these tiny wrappers point it at FST.
     foreach(H aeffect.h aeffectx.h)
