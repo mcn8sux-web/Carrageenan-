@@ -216,11 +216,12 @@ function Get-ProjectRoot([string] $folder) {
 }
 
 function Find-Solution([string] $root) {
-    $sln = @(Get-ChildItem -LiteralPath $root -Filter *.sln -File -ErrorAction SilentlyContinue)
+    # .sln, or .slnx from Visual Studio 2026
+    $sln = @(Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.slnx?$' })
     if ($sln.Count -eq 0) {
         # some projects keep it one level down (e.g. "msvc", "win32", "build", "vs2022")
         $sln = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
-                 ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Filter *.sln -File -ErrorAction SilentlyContinue })
+                 ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.slnx?$' } })
     }
     if ($sln.Count -eq 0) { return $null }
     # prefer the newest Visual Studio version's solution if there are several
@@ -350,13 +351,17 @@ function Build-Solution([string] $sln, [string] $vsPath, [string] $dest) {
     $start = Get-Date
     Step "Compiling $(Split-Path $sln -Leaf)"
     $base = @($sln, "/m", "/nologo", "/v:minimal", "/p:Configuration=Release")
+    # The newest compiler version installed (v143 = VS 2022), for projects made with older ones
+    $toolset = Get-ChildItem -Path (Join-Path $vsPath "MSBuild\Microsoft\VC\*\Platforms\x64\PlatformToolsets") -Directory -ErrorAction SilentlyContinue |
+               Where-Object { $_.Name -match '^v1\d\d$' } | Sort-Object Name -Descending | Select-Object -First 1
+    $ts = if ($toolset) { $toolset.Name } else { "v143" }
     # Try 64-bit first, then whatever the solution defaults to, then with the current toolset
     # (older projects ask for compiler versions that aren't installed)
     $attempts = @(
         @("/p:Platform=x64"),
         @(),
-        @("/p:Platform=x64", "/p:PlatformToolset=v143", "/p:WindowsTargetPlatformVersion=10.0"),
-        @("/p:PlatformToolset=v143", "/p:WindowsTargetPlatformVersion=10.0")
+        @("/p:Platform=x64", "/p:PlatformToolset=$ts", "/p:WindowsTargetPlatformVersion=10.0"),
+        @("/p:PlatformToolset=$ts", "/p:WindowsTargetPlatformVersion=10.0")
     )
     $ok = $false
     foreach ($extra in $attempts) {
@@ -458,7 +463,7 @@ else {
         Expand-Archive -LiteralPath $item.FullName -DestinationPath $unz -Force
         $root = Get-ProjectRoot $unz
     }
-    elseif ($item.Extension -ieq ".sln") {
+    elseif ($item.Extension -match '^\.slnx?$') {
         $mode = "sln"
         $root = $item.DirectoryName
     }

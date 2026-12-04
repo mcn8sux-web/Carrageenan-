@@ -31,14 +31,16 @@ jobs:
           # a Visual Studio solution, made by CMake
           New-Item -ItemType Directory -Force samples\slnsrc | Out-Null
           Copy-Item samples\hello-cmake\* samples\slnsrc\
-          cmake -S samples\slnsrc -B samples\slnproj -G "Visual Studio 17 2022" -A x64 | Out-Null
+          cmake -S samples\slnsrc -B samples\slnproj -A x64 | Out-Null
+          $sln = Get-ChildItem samples\slnproj -File | Where-Object { $_.Extension -match '^\.slnx?$' } | Select-Object -First 1
+          "SLN=$($sln.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Folder with CMakeLists.txt
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out samples\hello-cmake
       - name: GitHub ZIP
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out samples\hello-zip-main.zip
       - name: Visual Studio solution
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out samples\slnproj\hello.sln
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out "${{ env.SLN }}"
       - name: Loose .c and .cpp files
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out samples\loose\greet.c samples\loose\maths.cpp
       - name: GitHub address
