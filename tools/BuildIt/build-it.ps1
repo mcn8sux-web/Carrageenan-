@@ -48,7 +48,7 @@ function Fail([string] $text, [string] $hint = "") {
     Write-Host ""
     Write-Host "Couldn't build it: $text" -ForegroundColor Red
     if ($hint) { Write-Host $hint -ForegroundColor Yellow }
-    if ($script:LogFile -and (Test-Path $script:LogFile)) {
+    if ($script:LogFile -and (Test-Path $script:LogFile) -and (Get-Item $script:LogFile).Length -gt 0) {
         Write-Host ""
         Write-Host "The last lines of the build log:" -ForegroundColor DarkGray
         Get-Content $script:LogFile -Tail 25 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
@@ -363,9 +363,10 @@ function Build-Solution([string] $sln, [string] $vsPath, [string] $dest) {
         @("/p:Platform=x64", "/p:PlatformToolset=$ts", "/p:WindowsTargetPlatformVersion=10.0"),
         @("/p:PlatformToolset=$ts", "/p:WindowsTargetPlatformVersion=10.0")
     )
+    $labels = @("Building (64-bit)", "Trying the project's own settings", "Trying with your compiler version (64-bit)", "Trying with your compiler version")
     $ok = $false
-    foreach ($extra in $attempts) {
-        $code = Run $msbuild ($base + $extra) ("Building " + ($(if ($extra.Count) { $extra -join " " } else { "(default settings)" })))
+    for ($i = 0; $i -lt $attempts.Count; $i++) {
+        $code = Run $msbuild ($base + $attempts[$i]) $labels[$i]
         if ($code -eq 0) { $ok = $true; break }
     }
     if (-not $ok) { Fail "the solution didn't build." "Look at the log for the first 'error'. The project's README may list things to install first." }
