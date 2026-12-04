@@ -7,7 +7,7 @@ down simply, without Reason's technical bloat.
 It runs on a Windows laptop, at home or on the road. It records audio, hosts your VST3
 instruments and effects, and exports WAV and MP3 files that can't clip.
 
-Version 0.6, made for personal use. Older `.carryon` songs still open.
+Version 0.7, made for personal use. Older `.carryon` songs still open.
 
 ---
 
@@ -161,6 +161,21 @@ work it out from the notes you've written. With a key set:
 - The **step sequencer** shows the key on its note grid and keeps lines in it.
 - Drum tracks are left alone (their notes pick drum sounds, not pitches).
 
+### Remixes: tempo finder
+When you drop audio in, Carrageenan also finds its **tempo** and where its beats and bars
+fall. The clip shows it, e.g. `93.5 BPM`.
+- If it differs from your song, you can **set the song to its tempo**, or **stretch the audio**
+  to your song's tempo (the pitch stays the same). Either way it moves the clip so its first
+  "1" lands on a bar line, so it's in time straight away. Stems dropped together move together.
+- Any tempo can be counted at half or double speed (a 76 BPM hip-hop beat feels like 152 with
+  fast hats). Carrageenan says both, and when stretching it picks whichever is closer to your
+  song, so a 174 BPM drum & bass loop in a 90 BPM song is treated as 87.
+- Right-click a clip > **Tempo** to detect again, set the song tempo (or half / double), stretch
+  it to the song, line it up with the bars, or put it back to its original speed.
+- It needs a beat to work from: drums, a bassline or a strummed guitar. A lone acapella often
+  has no steady beat, so detect the tempo from the instrumental or the full song it came from.
+- Stretching more than about 20% starts to sound processed, especially on vocals.
+
 ### Remixes: key and tuning of acapellas and stems
 When you drop audio in (or use Import), Carrageenan listens to it and works out its **key** and
 whether it's **in standard tuning** (A440). Old records and vinyl rips are often 20-40 cents
@@ -240,7 +255,7 @@ in the download says which you have.
 ## Not in yet
 - Trimming, splitting or fading audio clips
 - Automation lanes (drawing filter sweeps over time)
-- Time-stretching, and detecting the tempo of acapellas for remixes (pitch and key are done)
+- Songs that change tempo partway through (the tempo finder assumes one steady tempo)
 - Count-in before recording
 - Comping of vocal takes (in the design mockup)
 

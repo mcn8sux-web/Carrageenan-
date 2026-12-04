@@ -1015,8 +1015,9 @@ namespace
 class ShiftJob : public juce::ThreadWithProgressWindow
 {
 public:
-    ShiftJob (Engine& e, std::vector<ClipRef> c, float st, float ct)
-        : ThreadWithProgressWindow ("Changing pitch...", true, true), engine (e), clips (std::move (c)), semis (st), cents (ct)
+    ShiftJob (Engine& e, std::vector<ClipRef> c, float st, float ct, double ratio)
+        : ThreadWithProgressWindow (ratio > 0 ? "Changing tempo..." : "Changing pitch...", true, true),
+          engine (e), clips (std::move (c)), semis (st), cents (ct), timeRatio (ratio)
     {
         // Copy what the worker needs, so the song can't change under it
         for (auto& ref : clips)
@@ -1033,7 +1034,8 @@ public:
             setStatusMessage ("Shifting " + sources[i].name);
             const double base = (double) i / (double) sources.size(), span = 1.0 / (double) sources.size();
             results.push_back (Engine::makeShiftedAudio (sources[i], engine.getSampleRate(), semis, cents,
-                                                         [this, base, span] (double p) { setProgress (base + p * span); return ! threadShouldExit(); }));
+                                                         [this, base, span] (double p) { setProgress (base + p * span); return ! threadShouldExit(); },
+                                                         timeRatio));
             if (threadShouldExit()) return;
         }
     }
@@ -1042,28 +1044,34 @@ public:
     std::vector<AudioClip> sources;
     std::vector<std::shared_ptr<juce::AudioBuffer<float>>> results;
     float semis, cents;
+    double timeRatio;
 };
 }
 
-void shiftClips (AppContext& ctx, std::vector<ClipRef> clips, float semitones, float cents)
+void shiftClips (AppContext& ctx, std::vector<ClipRef> clips, float semitones, float cents, double timeRatio, std::function<void()> then)
 {
     if (clips.empty()) return;
-    auto* job = new ShiftJob (ctx.engine, std::move (clips), semitones, cents);
+    auto* job = new ShiftJob (ctx.engine, std::move (clips), semitones, cents, timeRatio);
     job->launchThread();
     struct Poll : juce::Timer
     {
-        Poll (ShiftJob* j, AppContext& c) : job (j), ctx (c) { startTimer (100); }
+        Poll (ShiftJob* j, AppContext& c, std::function<void()> t) : job (j), ctx (c), then (std::move (t)) { startTimer (100); }
         void timerCallback() override
         {
             if (job->isThreadRunning()) return;
             stopTimer();
             if (job->results.size() == job->clips.size())
             {
-                ctx.engine.checkpoint (job->clips.size() > 1 ? "Pitch shift clips" : "Pitch shift clip");
-                Engine::ScopedNoUndo noUndo (ctx.engine);
-                for (size_t i = 0; i < job->clips.size(); ++i)
-                    if (job->results[i] != nullptr)
-                        ctx.engine.applyClipPitch (job->clips[i].trackId, job->clips[i].clipIndex, job->semis, job->cents, job->results[i]);
+                const bool tempo = job->timeRatio > 0;
+                ctx.engine.checkpoint (tempo ? "Change clip tempo" : job->clips.size() > 1 ? "Pitch shift clips" : "Pitch shift clip");
+                {
+                    Engine::ScopedNoUndo noUndo (ctx.engine);
+                    for (size_t i = 0; i < job->clips.size(); ++i)
+                        if (job->results[i] != nullptr)
+                            ctx.engine.applyClipPitch (job->clips[i].trackId, job->clips[i].clipIndex, job->semis, job->cents,
+                                                       job->results[i], job->timeRatio);
+                    if (then) then();   // part of the same undo step
+                }
                 if (ctx.refreshAll) ctx.refreshAll();
             }
             delete job;
@@ -1071,8 +1079,9 @@ void shiftClips (AppContext& ctx, std::vector<ClipRef> clips, float semitones, f
         }
         ShiftJob* job;
         AppContext& ctx;
+        std::function<void()> then;
     };
-    new Poll (job, ctx);
+    new Poll (job, ctx, std::move (then));
 }
 
 static AudioClip* findClip (Engine& e, ClipRef r)
@@ -1092,14 +1101,132 @@ static void analyseOne (Engine& e, ClipRef r)
     c->detectedKey = g.valid ? g.key : MusicalKey {};
     c->detectedTuningCents = g.valid ? (float) g.tuningCents : 0.0f;
     c->keyInfo = keys::describeGuess (g);
+    const auto tg = Engine::analyseClipTempo (*c);
+    c->tempoAnalysed = true;
+    c->detectedBpm = tg.valid ? tg.bpm : 0.0;
+    c->downbeatSeconds = tg.valid ? tg.firstDownbeatSeconds : 0.0;
+}
+
+juce::String tempoLabel (const AudioClip& c)
+{
+    if (! c.tempoAnalysed || c.detectedBpm <= 0) return {};
+    if (std::abs (c.timeRatio - 1.0) > 1.0e-6)
+        return "stretched to " + describeTempo (c.currentBpm());
+    return describeTempo (c.detectedBpm);
+}
+
+// Of bpm, half and double: the one closest to the song (the smallest stretch)
+static double nearestCounting (double clipBpm, double songBpm)
+{
+    double best = clipBpm;
+    for (double f : { 0.5, 2.0 })
+        if (std::abs (std::log (clipBpm * f / songBpm)) < std::abs (std::log (best / songBpm)))
+            best = clipBpm * f;
+    return best;
+}
+
+static void lineUp (AppContext& ctx, const std::vector<ClipRef>& clips)
+{
+    for (auto r : clips) ctx.engine.alignClipToBar (r.trackId, r.clipIndex);
+}
+
+static void askAboutKey (AppContext& ctx, std::vector<ClipRef> clips);
+
+// Tempo first (it decides where things sit), then the key
+static void askAboutTempo (AppContext& ctx, std::vector<ClipRef> clips)
+{
+    auto& e = ctx.engine;
+    const AudioClip* ref = nullptr;
+    for (auto r : clips)
+        if (auto* c = findClip (e, r))
+            if (c->detectedBpm > 0) { ref = c; break; }
+    if (ref == nullptr) { askAboutKey (ctx, clips); return; }
+
+    const double song = e.bpm.load();
+    const double clip = ref->detectedBpm;
+    const double matched = nearestCounting (clip, song);
+    const juce::String what = clips.size() > 1 ? juce::String ((int) clips.size()) + " files" : ref->name;
+    auto next = [&ctx, clips] { askAboutKey (ctx, clips); };
+
+    if (std::abs (matched - song) < 0.05)
+    {
+        // Same tempo: just offer to put its first beat on a bar line
+        const double off = std::abs (e.downbeatBeatPosition (*ref) - std::round (e.downbeatBeatPosition (*ref) / 4.0) * 4.0);
+        if (off * 60.0 / song < 0.02) { next(); return; }
+        auto opts = juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("Tempo")
+                        .withMessage (ref->name + " is " + describeTempo (clip) + ", the same as your song. Line it up so its first beat lands on a bar?")
+                        .withButton ("Line it up").withButton ("Leave it");
+        juce::AlertWindow::showAsync (opts, [&ctx, clips, next] (int r)
+        {
+            if (r == 1)
+            {
+                ctx.engine.checkpoint ("Line up with the bars");
+                { Engine::ScopedNoUndo nu (ctx.engine); lineUp (ctx, clips); }
+                if (ctx.refreshAll) ctx.refreshAll();
+            }
+            next();
+        });
+        return;
+    }
+
+    juce::String msg;
+    msg << ref->name << " is " << describeTempo (clip) << " (it could also be counted as "
+        << describeTempo (clip / 2.0).upToFirstOccurrenceOf (" ", false, false) << " or "
+        << describeTempo (clip * 2.0).upToFirstOccurrenceOf (" ", false, false) << ").
+"
+        << "Your song is " << describeTempo (song) << ".
+
+"
+        << "Set the song to " << describeTempo (clip) << ", or stretch " << what << " to " << describeTempo (song) << "?";
+    const double ratio = matched / song;   // stretch: new length / old
+    if (ratio > 1.25 || ratio < 0.8)
+        msg << "
+
+(Stretching by " << juce::roundToInt (std::abs (ratio - 1.0) * 100.0) << "% is a lot: vocals will start to sound processed.)";
+    msg << "
+
+Either way, its first beat gets lined up with a bar.";
+
+    auto opts = juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("Tempo")
+                    .withMessage (msg)
+                    .withButton ("Set song to " + describeTempo (clip))
+                    .withButton ("Stretch to " + describeTempo (song))
+                    .withButton ("Leave it");
+    juce::AlertWindow::showAsync (opts, [&ctx, clips, clip, ratio, next] (int r)
+    {
+        if (r == 1)
+        {
+            ctx.engine.checkpoint ("Set tempo from clip");
+            {
+                Engine::ScopedNoUndo nu (ctx.engine);
+                { Engine::ScopedEdit ed (ctx.engine, {}, false); ctx.engine.bpm = clip; }
+                lineUp (ctx, clips);
+            }
+            if (ctx.refreshAll) ctx.refreshAll();
+            next();
+        }
+        else if (r == 2)
+        {
+            // each clip keeps its own pitch settings; only the speed changes
+            // the key question waits until the new audio is in place
+            shiftClips (ctx, clips, 0.0f, 0.0f, ratio, [&ctx, clips, next] { lineUp (ctx, clips); juce::MessageManager::callAsync (next); });
+        }
+        else
+            next();
+    });
 }
 
 void analyseClips (AppContext& ctx, std::vector<ClipRef> clips, bool askAboutClashes)
 {
-    auto& e = ctx.engine;
-    for (auto r : clips) analyseOne (e, r);
+    for (auto r : clips) analyseOne (ctx.engine, r);
     if (ctx.refreshAll) ctx.refreshAll();
-    if (! askAboutClashes) return;
+    if (askAboutClashes)
+        askAboutTempo (ctx, clips);
+}
+
+static void askAboutKey (AppContext& ctx, std::vector<ClipRef> clips)
+{
+    auto& e = ctx.engine;
 
     // Use the first clip with a clear key (stems of one song share it)
     const AudioClip* ref = nullptr;
@@ -1210,6 +1337,79 @@ void handleClipPitchMenu (AppContext& ctx, ClipRef ref, int r)
     if (r == 1003) { shiftClips (ctx, { ref }, 0.0f, 0.0f); return; }
     if (r == 1200) { { Engine::ScopedEdit ed (ctx.engine, "Song key"); ctx.engine.songKey = c->detectedKey; } if (ctx.refreshAll) ctx.refreshAll(); return; }
     if (r >= 1100 && r <= 1124) { shiftClips (ctx, { ref }, (float) (r - 1112), c->pitchCents); return; }
+}
+
+
+juce::PopupMenu clipTempoMenu (AppContext& ctx, ClipRef ref)
+{
+    juce::PopupMenu m;
+    auto* c = findClip (ctx.engine, ref);
+    if (c == nullptr) return m;
+    const double song = ctx.engine.bpm.load();
+    m.addItem (2000, c->tempoAnalysed ? (c->detectedBpm > 0 ? "Detect tempo again (" + describeTempo (c->detectedBpm) + ")" : "Detect tempo again (unclear last time)")
+                                      : juce::String ("Detect tempo"));
+    if (c->detectedBpm > 0)
+    {
+        const double b = c->detectedBpm;
+        m.addSeparator();
+        m.addItem (2001, "Set the song tempo to " + describeTempo (b), std::abs (b - song) > 0.01);
+        m.addItem (2002, "Set the song tempo to " + describeTempo (b / 2) + " (half)", std::abs (b / 2 - song) > 0.01);
+        m.addItem (2003, "Set the song tempo to " + describeTempo (b * 2) + " (double)", std::abs (b * 2 - song) > 0.01);
+        m.addSeparator();
+        const double matched = nearestCounting (b, song);
+        m.addItem (2004, "Stretch it to the song tempo (" + describeTempo (matched) + " -> " + describeTempo (song) + ")",
+                   std::abs (nearestCounting (c->currentBpm(), song) - song) > 0.01);
+        m.addItem (2005, "Line up its first beat with a bar");
+        m.addItem (2006, "Back to its original speed", std::abs (c->timeRatio - 1.0) > 1.0e-6);
+    }
+    return m;
+}
+
+void handleClipTempoMenu (AppContext& ctx, ClipRef ref, int r)
+{
+    auto* c = findClip (ctx.engine, ref);
+    if (c == nullptr || r < 2000) return;
+    const double song = ctx.engine.bpm.load();
+    auto refresh = [&ctx] { if (ctx.refreshAll) ctx.refreshAll(); };
+    switch (r)
+    {
+        case 2000:
+            analyseClips (ctx, { ref }, false);
+            if (auto* again = findClip (ctx.engine, ref))
+                if (again->detectedBpm <= 0)
+                    showMessage ("Tempo", "Couldn't find a steady beat in " + again->name
+                                          + ". Tempo is easiest to find in audio with drums; for an acapella, try the instrumental or full song it came from.");
+            return;
+        case 2001: case 2002: case 2003:
+        {
+            const double b = c->detectedBpm * (r == 2002 ? 0.5 : r == 2003 ? 2.0 : 1.0);
+            ctx.engine.checkpoint ("Set tempo from clip");
+            {
+                Engine::ScopedNoUndo nu (ctx.engine);
+                { Engine::ScopedEdit ed (ctx.engine, {}, false); ctx.engine.bpm = b; }
+                // a stretched clip goes back to its own speed, which now matches
+                ctx.engine.alignClipToBar (ref.trackId, ref.clipIndex);
+            }
+            if (std::abs (c->timeRatio - 1.0) > 1.0e-6)
+                shiftClips (ctx, { ref }, c->pitchSemitones, c->pitchCents, 1.0, [&ctx, ref] { ctx.engine.alignClipToBar (ref.trackId, ref.clipIndex); });
+            refresh();
+            return;
+        }
+        case 2004:
+        {
+            const double ratio = nearestCounting (c->detectedBpm, song) / song;
+            shiftClips (ctx, { ref }, c->pitchSemitones, c->pitchCents, ratio, [&ctx, ref] { ctx.engine.alignClipToBar (ref.trackId, ref.clipIndex); });
+            return;
+        }
+        case 2005:
+            ctx.engine.alignClipToBar (ref.trackId, ref.clipIndex);
+            refresh();
+            return;
+        case 2006:
+            shiftClips (ctx, { ref }, c->pitchSemitones, c->pitchCents, 1.0);
+            return;
+        default: return;
+    }
 }
 
 } // namespace carrageenan

@@ -49,7 +49,15 @@ struct AudioClip
     MusicalKey detectedKey;                               // of the original audio
     float detectedTuningCents = 0.0f;
 
-    double lengthSeconds() const { return buffer != nullptr && bufferRate > 0 ? juce::jmax (0.0, (double) buffer->getNumSamples() / bufferRate - offsetSeconds) : 0.0; }
+    // Tempo (remixes): what the original audio's tempo is, and how much it's been stretched
+    double timeRatio = 1.0;                               // new length / original length (1 = original speed)
+    bool tempoAnalysed = false;
+    double detectedBpm = 0.0;                             // of the original audio
+    double downbeatSeconds = 0.0;                         // first "1" of a bar, in the original audio
+
+    double currentBpm() const { return detectedBpm > 0 ? detectedBpm / timeRatio : 0.0; }
+    double playOffsetSeconds() const { return offsetSeconds * timeRatio; }   // offset is kept in original-audio time
+    double lengthSeconds() const { return buffer != nullptr && bufferRate > 0 ? juce::jmax (0.0, (double) buffer->getNumSamples() / bufferRate - playOffsetSeconds()) : 0.0; }
 };
 
 // One step of a pattern. Drum rows use on/accent/ratchet/chance; the note lane

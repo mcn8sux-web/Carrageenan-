@@ -1,6 +1,7 @@
 #pragma once
 #include "Model.h"
 #include "MusicKey.h"
+#include "Tempo.h"
 
 namespace carrageenan
 {
@@ -95,9 +96,16 @@ public:
     static keys::Guess analyseClip (const AudioClip&);    // the clip's own audio, before any pitch shift
     // Pitch shift: work out the new audio on any thread with makeShiftedAudio, then apply it
     // on the message thread (one undo step).
+    // timeRatio: new length / original length; 0 or less keeps the clip's current speed.
     static std::shared_ptr<juce::AudioBuffer<float>> makeShiftedAudio (const AudioClip&, double sampleRate, float semitones, float cents,
-                                                                      std::function<bool (double)> progress);
-    bool applyClipPitch (int trackId, int clipIndex, float semitones, float cents, std::shared_ptr<juce::AudioBuffer<float>> shifted);
+                                                                      std::function<bool (double)> progress, double timeRatio = -1.0);
+    bool applyClipPitch (int trackId, int clipIndex, float semitones, float cents, std::shared_ptr<juce::AudioBuffer<float>> shifted,
+                         double timeRatio = -1.0);
+
+    // ---- Tempo (remixes) ----
+    static TempoGuess analyseClipTempo (const AudioClip&);    // the clip's own audio, before any stretch
+    double downbeatBeatPosition (const AudioClip&) const;     // where its first detected "1" sits on the timeline
+    bool alignClipToBar (int trackId, int clipIndex);         // move it so that "1" lands on the nearest bar line
 
     // --- Transport --------------------------------------------------------------
     std::atomic<bool> playing { false }, recording { false }, looping { false }, metronome { false }, countIn { false };

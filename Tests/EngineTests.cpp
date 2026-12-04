@@ -8,6 +8,7 @@
 #include "Engine/MusicKey.h"
 #include "Engine/Sequencer.h"
 #include "Engine/PitchShift.h"
+#include "Engine/Tempo.h"
 #include <cstdio>
 
 using namespace carrageenan;
@@ -254,10 +255,93 @@ static void musicTests()
     }
 }
 
+// A drum loop as audio: kick on 1 and 3, snare on 2 and 4, 8th-note hats, a bass note per beat
+static juce::AudioBuffer<float> drumLoop (double bpm, double seconds, double sr, double leadIn)
+{
+    juce::AudioBuffer<float> b (2, (int) ((seconds + leadIn) * sr));
+    b.clear();
+    juce::Random rnd (42);
+    const double beat = 60.0 / bpm;
+    auto add = [&] (double t0, double len, auto&& gen)
+    {
+        const int s0 = (int) (t0 * sr), n = (int) (len * sr);
+        for (int i = 0; i < n && s0 + i < b.getNumSamples(); ++i)
+        {
+            const float v = (float) gen (i / sr);
+            b.addSample (0, s0 + i, v);
+            b.addSample (1, s0 + i, v);
+        }
+    };
+    for (int k = 0; k * beat < seconds; ++k)
+    {
+        const double t = leadIn + k * beat;
+        if (k % 4 == 0 || k % 4 == 2)   // kick: falling sine thump
+            add (t, 0.25, [] (double x) { return 0.8 * std::sin (juce::MathConstants<double>::twoPi * (50.0 * x + 60.0 * (1 - std::exp (-x * 30)) / 30)) * std::exp (-x * 12); });
+        else                             // snare: noise burst
+            add (t, 0.15, [&rnd] (double x) { return 0.4 * (rnd.nextFloat() * 2 - 1) * std::exp (-x * 25); });
+        for (int h = 0; h < 2; ++h)      // hats
+            add (t + h * beat / 2, 0.04, [&rnd] (double x) { return 0.15 * (rnd.nextFloat() * 2 - 1) * std::exp (-x * 120); });
+        const double f = k % 8 < 4 ? 82.4 : 98.0;   // bass
+        add (t, beat * 0.9, [f] (double x) { return 0.2 * std::sin (juce::MathConstants<double>::twoPi * f * x) * std::exp (-x * 3); });
+    }
+    return b;
+}
+
+static void tempoTests()
+{
+    std::printf ("\n-- Tempo finder --\n");
+    const double sr = 44100.0;
+    for (double bpm : { 128.0, 93.5, 140.0, 100.0, 76.0 })
+    {
+        const double leadIn = 0.37;
+        auto loop = drumLoop (bpm, 40.0, sr, leadIn);
+        auto g = analyseTempo (loop, sr);
+        // A hip-hop tempo with 8th-note hats can honestly be heard either way; half/double is offered in the app
+        const bool doubled = bpm < 80.0 && std::abs (g.bpm - 2 * bpm) < 0.1;
+        if (doubled) std::printf ("  (heard double-time: %s - the app offers half)\n", describeTempo (g.bpm).toRawUTF8());
+        check (g.valid && (std::abs (g.bpm - bpm) < 0.05 || doubled), ("drum loop at " + juce::String (bpm, 1) + " BPM -> " + describeTempo (g.bpm)).toRawUTF8(), g.bpm);
+        const double beat = 60.0 / bpm;
+        const double phaseErr = std::fmod (g.firstBeatSeconds - leadIn + 100 * beat, beat);
+        check (juce::jmin (phaseErr, beat - phaseErr) < 0.02, "  beat position within 20 ms", g.firstBeatSeconds);
+        const double bar = 4 * beat;
+        const double dbErr = std::fmod (g.firstDownbeatSeconds - leadIn + 100 * bar, bar);
+        check (juce::jmin (dbErr, bar - dbErr) < 0.03, "  bar start (the \"1\") found", g.firstDownbeatSeconds);
+    }
+    {
+        // Starts on beat 2: the first "1" is three beats in
+        auto full = drumLoop (128.0, 30.0, sr, 0.0);
+        const double beat = 60.0 / 128.0;
+        const int cut = (int) std::round (beat * sr);
+        juce::AudioBuffer<float> late (2, full.getNumSamples() - cut);
+        for (int ch = 0; ch < 2; ++ch) late.copyFrom (ch, 0, full, ch, cut, late.getNumSamples());
+        auto g = analyseTempo (late, sr);
+        check (std::abs (g.firstDownbeatSeconds - 3 * beat) < 0.02, "audio starting on beat 2: finds the bar start", g.firstDownbeatSeconds);
+    }
+    juce::AudioBuffer<float> silence (2, (int) (sr * 10));
+    silence.clear();
+    check (! analyseTempo (silence, sr).valid, "silence has no tempo", 0);
+
+    // Stretch a 128 BPM loop to 120 BPM: longer by 128/120, and now detects as 120
+    auto loop = drumLoop (128.0, 20.0, sr, 0.0);
+    juce::AudioBuffer<float> slow;
+    check (pitchShiftBuffer (loop, slow, sr, 0.0, {}, 128.0 / 120.0), "stretch 128 -> 120 BPM", 0);
+    check (std::abs (slow.getNumSamples() - loop.getNumSamples() * 128.0 / 120.0) < 2, "  new length", slow.getNumSamples());
+    auto g2 = analyseTempo (slow, sr);
+    check (std::abs (g2.bpm - 120.0) < 0.1, "  stretched loop reads 120 BPM", g2.bpm);
+    // Stretch and pitch together keep the pitch
+    juce::AudioBuffer<float> tone (1, (int) (4 * sr)), both;
+    for (int i = 0; i < tone.getNumSamples(); ++i) tone.setSample (0, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * i / sr));
+    pitchShiftBuffer (tone, both, sr, 2.0, {}, 1.25);
+    const double hz = zeroCrossingHz (both, (int) (0.5 * sr), (int) (3.5 * sr), sr), want = 220.0 * std::pow (2.0, 2.0 / 12.0);
+    check (both.getNumSamples() == (int) std::llround (tone.getNumSamples() * 1.25) && std::abs (1200 * std::log2 (hz / want)) < 8.0,
+           "stretch + pitch shift together (cents off)", 1200 * std::log2 (hz / want));
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
     musicTests();
+    tempoTests();
     Engine e;
     e.newProject();
     e.bpm = 125.0;
@@ -636,6 +720,63 @@ int main()
         else
             check (false, "two tracks restored", (double) em2.tracks.size());
         em.projectFolder.deleteRecursively();
+    }
+
+    // Remix tempo: detect a loop's tempo, stretch it to the song, line it up, save and reload
+    {
+        Engine et;
+        et.newProject();
+        et.bpm = 120.0;
+        auto folder = et.audioFolder();
+        folder.createDirectory();
+        auto loopFile = folder.getChildFile ("loop128.wav");
+        {
+            auto loop = drumLoop (128.0, 16.0, 48000.0, 0.25);
+            std::unique_ptr<juce::OutputStream> os (loopFile.createOutputStream().release());
+            juce::WavAudioFormat wav;
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (48000).withNumChannels (2).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (loop, 0, loop.getNumSamples());
+        }
+        auto* a = et.addTrack (TrackType::audio, "Break");
+        juce::String err;
+        check (et.addAudioClipFromFile (*a, loopFile, 1.3, true, err), "import a 128 BPM loop", 0);
+        const int aId = a->id;
+        {
+            auto& c = et.findTrack (aId)->audioClips[0];
+            auto g = Engine::analyseClipTempo (c);
+            check (g.valid && std::abs (g.bpm - 128.0) < 0.05, "  clip tempo detected", g.bpm);
+            c.tempoAnalysed = true; c.detectedBpm = g.bpm; c.downbeatSeconds = g.firstDownbeatSeconds;
+            check (std::abs (g.firstDownbeatSeconds - 0.25) < 0.02, "  first beat found", g.firstDownbeatSeconds);
+        }
+        const double beatsBefore = et.findTrack (aId)->audioClips[0].lengthSeconds() * 120.0 / 60.0;
+        auto stretched = Engine::makeShiftedAudio (et.findTrack (aId)->audioClips[0], et.getSampleRate(), 0.0f, 0.0f, {}, 128.0 / 120.0);
+        check (stretched != nullptr && et.applyClipPitch (aId, 0, 0.0f, 0.0f, stretched, 128.0 / 120.0), "stretch clip to 120 BPM", 0);
+        const auto& cs = et.findTrack (aId)->audioClips[0];
+        check (std::abs (cs.currentBpm() - 120.0) < 0.01, "  clip now plays at 120 BPM", cs.currentBpm());
+        check (std::abs (cs.lengthSeconds() * 2.0 - beatsBefore * 128.0 / 120.0) < 0.01, "  it got longer by 128/120", cs.lengthSeconds());
+        check (et.alignClipToBar (aId, 0), "line it up with the bars", 0);
+        const double db = et.downbeatBeatPosition (et.findTrack (aId)->audioClips[0]);
+        check (std::abs (db - std::round (db / 4.0) * 4.0) < 0.01, "  its first beat sits on a bar line (beats)", db);
+        // a pitch change afterwards keeps the new speed
+        auto both = Engine::makeShiftedAudio (et.findTrack (aId)->audioClips[0], et.getSampleRate(), 2.0f, 0.0f, {});
+        et.applyClipPitch (aId, 0, 2.0f, 0.0f, both);
+        check (std::abs (et.findTrack (aId)->audioClips[0].currentBpm() - 120.0) < 0.01, "  pitch shift keeps the stretch", et.findTrack (aId)->audioClips[0].currentBpm());
+        auto song = et.projectFolder.getChildFile ("tempo.carrageenan");
+        et.saveProject (song);
+        Engine et2;
+        et2.loadProject (song, err);
+        if (et2.tracks.size() == 1 && ! et2.tracks[0]->audioClips.empty())
+        {
+            const auto& c2 = et2.tracks[0]->audioClips[0];
+            check (std::abs (c2.timeRatio - 128.0 / 120.0) < 1e-6 && std::abs (c2.detectedBpm - 128.0) < 0.05, "stretch and tempo saved", c2.timeRatio);
+            check (std::abs (c2.lengthSeconds() - cs.lengthSeconds()) < 0.01, "  reloaded clip is stretched again", c2.lengthSeconds());
+        }
+        else check (false, "tempo song reloads", 0);
+        et.undo(); et.undo();
+        check (std::abs (et.findTrack (aId)->audioClips[0].timeRatio - 128.0 / 120.0) < 1e-6, "undo steps back through pitch and line-up", 0);
+        et.undo();
+        check (std::abs (et.findTrack (aId)->audioClips[0].timeRatio - 1.0) < 1e-6, "undo the stretch", et.findTrack (aId)->audioClips[0].timeRatio);
+        et.projectFolder.deleteRecursively();
     }
 
    #if JUCE_PLUGINHOST_VST && defined (CARRAGEENAN_TEST_VST2_DIR)

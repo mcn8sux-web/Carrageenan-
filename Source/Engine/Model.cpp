@@ -211,6 +211,13 @@ juce::var trackToVar (const Track& t)
         co->setProperty ("file", c.file.getFileName()); // stored relative to the Audio folder
         co->setProperty ("start", c.start);
         co->setProperty ("offset", c.offsetSeconds);
+        if (c.timeRatio != 1.0)
+            co->setProperty ("timeRatio", c.timeRatio);
+        if (c.tempoAnalysed)
+        {
+            co->setProperty ("detectedBpm", c.detectedBpm);
+            co->setProperty ("downbeat", c.downbeatSeconds);
+        }
         if (c.pitchSemitones != 0.0f || c.pitchCents != 0.0f)
         {
             co->setProperty ("pitchSemitones", c.pitchSemitones);
@@ -292,6 +299,10 @@ std::unique_ptr<Track> trackFromVar (const juce::var& v, const juce::File& proje
             c.pitchSemitones = (float) cv["pitchSemitones"];
             c.pitchCents = (float) cv["pitchCents"];
             c.keyInfo = cv["keyInfo"].toString();
+            c.timeRatio = cv.hasProperty ("timeRatio") ? juce::jlimit (0.25, 4.0, (double) cv["timeRatio"]) : 1.0;
+            c.tempoAnalysed = cv.hasProperty ("detectedBpm");
+            c.detectedBpm = (double) cv["detectedBpm"];
+            c.downbeatSeconds = (double) cv["downbeat"];
             c.analysed = cv.hasProperty ("detectedRoot");
             if (c.analysed)
             {

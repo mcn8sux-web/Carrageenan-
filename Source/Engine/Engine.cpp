@@ -2,6 +2,7 @@
 #include "BuiltinPlugins.h"
 #include "Sequencer.h"
 #include "PitchShift.h"
+#include "Tempo.h"
 
 namespace carrageenan
 {
@@ -409,10 +410,10 @@ void Engine::loadClipAudio (AudioClip& c)
     c.original.reset();
     c.buffer = result;
     c.bufferRate = sampleRate;
-    if (std::abs (c.pitchSemitones) > 0.001f || std::abs (c.pitchCents) > 0.05f)
+    if (std::abs (c.pitchSemitones) > 0.001f || std::abs (c.pitchCents) > 0.05f || std::abs (c.timeRatio - 1.0) > 1.0e-6)
     {
         auto shifted = std::make_shared<juce::AudioBuffer<float>>();
-        if (pitchShiftBuffer (*result, *shifted, sampleRate, c.pitchSemitones + c.pitchCents / 100.0))
+        if (pitchShiftBuffer (*result, *shifted, sampleRate, c.pitchSemitones + c.pitchCents / 100.0, {}, c.timeRatio))
         {
             c.original = result;
             c.buffer = shifted;
@@ -970,7 +971,7 @@ void Engine::addAudioClips (Track& t, juce::int64 startSample, int n)
         auto* buf = c.buffer.get();
         if (buf == nullptr) continue;
         const juce::int64 clipStart = (juce::int64) std::llround (c.start * spb);
-        const juce::int64 offset = (juce::int64) (c.offsetSeconds * sampleRate);
+        const juce::int64 offset = (juce::int64) (c.playOffsetSeconds() * sampleRate);
         const juce::int64 len = buf->getNumSamples() - offset;
         const juce::int64 i0 = std::max<juce::int64> (0, clipStart - startSample);
         const juce::int64 i1 = std::min<juce::int64> (n, clipStart + len - startSample);
@@ -1604,19 +1605,50 @@ keys::Guess Engine::analyseClip (const AudioClip& c)
 }
 
 std::shared_ptr<juce::AudioBuffer<float>> Engine::makeShiftedAudio (const AudioClip& c, double rate, float semitones, float cents,
-                                                                    std::function<bool (double)> progress)
+                                                                    std::function<bool (double)> progress, double timeRatio)
 {
     auto src = c.original != nullptr ? c.original : c.buffer;
     if (src == nullptr) return {};
-    if (std::abs (semitones) < 0.001f && std::abs (cents) < 0.05f)
+    if (timeRatio <= 0) timeRatio = c.timeRatio;
+    if (std::abs (semitones) < 0.001f && std::abs (cents) < 0.05f && std::abs (timeRatio - 1.0) < 1.0e-6)
         return src;   // back to the original
     auto out = std::make_shared<juce::AudioBuffer<float>>();
-    if (! pitchShiftBuffer (*src, *out, rate, semitones + cents / 100.0, std::move (progress)))
+    if (! pitchShiftBuffer (*src, *out, rate, semitones + cents / 100.0, std::move (progress), timeRatio))
         return {};
     return out;
 }
 
-bool Engine::applyClipPitch (int trackId, int clipIndex, float semitones, float cents, std::shared_ptr<juce::AudioBuffer<float>> shifted)
+TempoGuess Engine::analyseClipTempo (const AudioClip& c)
+{
+    auto src = c.original != nullptr ? c.original : c.buffer;
+    if (src == nullptr || c.bufferRate <= 0) return {};
+    return analyseTempo (*src, c.bufferRate);
+}
+
+double Engine::downbeatBeatPosition (const AudioClip& c) const
+{
+    // where the clip's first detected "1" lands on the timeline, in beats
+    const double secondsIntoClip = c.downbeatSeconds * c.timeRatio - c.playOffsetSeconds();
+    return c.start + secondsIntoClip * bpm.load() / 60.0;
+}
+
+bool Engine::alignClipToBar (int trackId, int clipIndex)
+{
+    auto* t = findTrack (trackId);
+    if (t == nullptr || clipIndex < 0 || clipIndex >= (int) t->audioClips.size()) return false;
+    auto& c = t->audioClips[(size_t) clipIndex];
+    if (! c.tempoAnalysed || c.detectedBpm <= 0) return false;
+    const double now = downbeatBeatPosition (c);
+    const double target = std::round (now / 4.0) * 4.0;   // nearest bar line (4/4)
+    double newStart = c.start + (target - now);
+    if (newStart < 0) newStart += 4.0 * std::ceil (-newStart / 4.0);   // keep it on the timeline
+    ScopedEdit edit (*this, "Line up clip with the bars");
+    c.start = newStart;
+    return true;
+}
+
+bool Engine::applyClipPitch (int trackId, int clipIndex, float semitones, float cents, std::shared_ptr<juce::AudioBuffer<float>> shifted,
+                             double timeRatio)
 {
     auto* t = findTrack (trackId);
     if (t == nullptr || clipIndex < 0 || clipIndex >= (int) t->audioClips.size() || shifted == nullptr)
@@ -1626,6 +1658,11 @@ bool Engine::applyClipPitch (int trackId, int clipIndex, float semitones, float 
     if (c.original == nullptr) c.original = c.buffer;
     c.pitchSemitones = semitones;
     c.pitchCents = cents;
+    if (timeRatio > 0)
+    {
+        // keep the clip's start where it is; the audio just plays faster or slower
+        c.timeRatio = timeRatio;
+    }
     c.buffer = shifted;
     if (c.buffer == c.original) c.original.reset();
     return true;

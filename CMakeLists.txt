@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Carrageenan VERSION 0.6.0 LANGUAGES C CXX)
+project(Carrageenan VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -74,7 +74,7 @@ endif()
 juce_add_gui_app(Carrageenan
     PRODUCT_NAME "Carrageenan"
     COMPANY_NAME "IMN8"
-    VERSION 0.6.0
+    VERSION 0.7.0
     ICON_BIG ${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon.png)
 
 target_sources(Carrageenan PRIVATE
@@ -89,6 +89,7 @@ target_sources(Carrageenan PRIVATE
     Source/Engine/MusicKey.cpp
     Source/Engine/PitchShift.cpp
     Source/Engine/Sequencer.cpp
+    Source/Engine/Tempo.cpp
     Source/UI/MainComponent.cpp
     Source/UI/ArrangeView.cpp
     Source/UI/MixerView.cpp
@@ -157,7 +158,7 @@ if(CARRAGEENAN_BUILD_TESTS)
     target_sources(CarrageenanEngineTests PRIVATE Tests/EngineTests.cpp
         Source/Engine/Model.cpp Source/Engine/Engine.cpp Source/Engine/BuiltinPlugins.cpp
         Source/Engine/Export.cpp Source/Engine/ExportDsp.cpp Source/Engine/PitchDetector.cpp Source/Engine/Mp3Writer.cpp
-        Source/Engine/MusicKey.cpp Source/Engine/PitchShift.cpp Source/Engine/Sequencer.cpp)
+        Source/Engine/MusicKey.cpp Source/Engine/PitchShift.cpp Source/Engine/Sequencer.cpp Source/Engine/Tempo.cpp)
     target_include_directories(CarrageenanEngineTests PRIVATE Source ${CARRAGEENAN_STRETCH_INCLUDES})
     target_compile_definitions(CarrageenanEngineTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_USE_OGGVORBIS=1)

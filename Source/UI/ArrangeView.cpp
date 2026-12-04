@@ -331,6 +331,8 @@ public:
             juce::String label = c.name;
             const auto pl = pitchLabel (c);
             if (pl.isNotEmpty()) label << "  [" << pl << "]";
+            const auto tl = tempoLabel (c);
+            if (tl.isNotEmpty()) label << "   " << tl;
             if (c.analysed && c.keyInfo.isNotEmpty()) label << "   " << c.keyInfo;
             drawClip (g, c.start, lenBeats, label, false, i);
             drawWave (g, c, clipRect (c.start, lenBeats));
@@ -392,7 +394,7 @@ public:
         if (c.buffer == nullptr) return;
         r = r.withTrimmedTop (18).reduced (0, 4);
         const auto& b = *c.buffer;
-        const int offset = (int) (c.offsetSeconds * c.bufferRate);
+        const int offset = (int) (c.playOffsetSeconds() * c.bufferRate);
         const double samplesPerPixel = (owner.ctx.engine.samplesPerBeat() / owner.pixelsPerBeat) * (c.bufferRate / owner.ctx.engine.getSampleRate());
         const float mid = (float) r.getCentreY(), half = r.getHeight() * 0.5f;
         g.setColour (track.colour.withAlpha (0.85f));
@@ -524,7 +526,10 @@ public:
         menu.addItem (2, "Duplicate (place after)");
         menu.addItem (3, "Rename");
         if (! drag.midi)
+        {
+            menu.addSubMenu ("Tempo", clipTempoMenu (owner.ctx, { track.id, drag.index }));
             menu.addSubMenu ("Key and pitch", clipPitchMenu (owner.ctx, { track.id, drag.index }));
+        }
         menu.addSeparator();
         menu.addItem (4, "Delete");
         const Hit h = drag;
@@ -534,6 +539,7 @@ public:
             if (safe == nullptr || r == 0) return;
             auto& self = *safe;
             auto& e = self.owner.ctx.engine;
+            if (r >= 2000) { handleClipTempoMenu (self.owner.ctx, { self.track.id, h.index }, r); return; }
             if (r >= 1000) { handleClipPitchMenu (self.owner.ctx, { self.track.id, h.index }, r); return; }
             if (r == 1 && self.owner.ctx.openPianoRoll) self.owner.ctx.openPianoRoll (self.track.id, h.index);
             else if (r == 2)
