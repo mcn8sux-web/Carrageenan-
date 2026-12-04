@@ -5,6 +5,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Windows: bundle the C++ runtime into the .exe so nothing else needs installing.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+# Downloaded archives get the time they were unpacked (avoids needless rebuilds)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
 
 # ---------------------------------------------------------------------------
 # JUCE: use a local copy if CARRAGEENAN_JUCE_DIR is given, otherwise download it.
@@ -14,10 +18,8 @@ if(CARRAGEENAN_JUCE_DIR)
     add_subdirectory(${CARRAGEENAN_JUCE_DIR} JUCE)
 else()
     include(FetchContent)
-    FetchContent_Declare(JUCE
-        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-        GIT_TAG 8.0.10
-        GIT_SHALLOW TRUE)
+    # Plain archive downloads (not git), so building only needs Visual Studio and CMake
+    FetchContent_Declare(JUCE URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.10.zip)
     FetchContent_MakeAvailable(JUCE)
 endif()
 
@@ -30,10 +32,10 @@ set(CARRAGEENAN_LINEAR_DIR "" CACHE PATH "Path to signalsmith linear 0.6.4 (opti
 if(NOT CARRAGEENAN_STRETCH_DIR OR NOT CARRAGEENAN_LINEAR_DIR)
     include(FetchContent)
     # SOURCE_SUBDIR points nowhere on purpose: only the headers are needed, not their build files
-    FetchContent_Declare(sstretch GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
-                         GIT_TAG 1.4.0 GIT_SHALLOW TRUE SOURCE_SUBDIR no-build)
-    FetchContent_Declare(slinear GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
-                         GIT_TAG 0.6.4 GIT_SHALLOW TRUE SOURCE_SUBDIR no-build)
+    FetchContent_Declare(sstretch URL https://github.com/Signalsmith-Audio/signalsmith-stretch/archive/refs/tags/1.4.0.zip
+                         SOURCE_SUBDIR no-build)
+    FetchContent_Declare(slinear URL https://github.com/Signalsmith-Audio/linear/archive/refs/tags/0.6.4.zip
+                         SOURCE_SUBDIR no-build)
     FetchContent_MakeAvailable(sstretch slinear)
     set(CARRAGEENAN_STRETCH_DIR ${sstretch_SOURCE_DIR})
     set(CARRAGEENAN_LINEAR_DIR ${slinear_SOURCE_DIR})

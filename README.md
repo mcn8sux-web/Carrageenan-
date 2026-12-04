@@ -265,6 +265,14 @@ in the download says which you have.
 - **Effects:** EQ, Compressor, Reverb, tempo-synced Delay (with ping-pong), Chorus,
   Distortion, Bitcrusher and Limiter.
 
+## Building programs yourself: Build It
+`tools/BuildIt` (also on your Desktop as **Build It**) turns C/C++ code into a Windows program.
+Drag a project folder, a GitHub .zip, a .sln or some .c/.cpp files onto **Build It.bat**, or
+double-click it and paste a GitHub address. It installs Microsoft's free compiler the first time
+if needed, builds a release version and puts the .exe in **Built Programs** on the Desktop.
+Dropping the Carrageenan folder on it builds Carrageenan.exe the same way GitHub does.
+See `tools/BuildIt/README.txt`.
+
 ## For developers
 Building it yourself needs Visual Studio 2022 or newer (with "Desktop development with C++") and
 CMake 3.22 or later:

@@ -1,0 +1,84 @@
+name: Test the Build It tool
+
+# Runs when the tool changes, or by hand from the Actions tab.
+on:
+  push:
+    paths:
+      - "tools/BuildIt/**"
+      - ".github/workflows/test-build-it.yml"
+      - "CMakeLists.txt"
+  workflow_dispatch:
+
+jobs:
+  small-projects:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make sample projects
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force samples\hello-cmake, samples\loose, samples\python-thing | Out-Null
+          Set-Content samples\hello-cmake\CMakeLists.txt "cmake_minimum_required(VERSION 3.16)`nproject(hello CXX)`nadd_executable(hello main.cpp)"
+          Set-Content samples\hello-cmake\main.cpp '#include <iostream>
+          int main() { std::cout << "hello from cmake" << std::endl; return 0; }'
+          Set-Content samples\loose\greet.c '#include <stdio.h>
+          int add(int a, int b);
+          int main(void) { printf("loose %d\n", add(2, 3)); return 0; }'
+          Set-Content samples\loose\maths.cpp 'extern "C" int add(int a, int b) { return a + b; }'
+          Set-Content samples\python-thing\app.py 'print("hi")'
+          Compress-Archive -Path samples\hello-cmake -DestinationPath samples\hello-zip-main.zip
+          # a Visual Studio solution, made by CMake
+          New-Item -ItemType Directory -Force samples\slnsrc | Out-Null
+          Copy-Item samples\hello-cmake\* samples\slnsrc\
+          cmake -S samples\slnsrc -B samples\slnproj -G "Visual Studio 17 2022" -A x64 | Out-Null
+
+      - name: Folder with CMakeLists.txt
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out samples\hello-cmake
+      - name: GitHub ZIP
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out samples\hello-zip-main.zip
+      - name: Visual Studio solution
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out samples\slnproj\hello.sln
+      - name: Loose .c and .cpp files
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out samples\loose\greet.c samples\loose\maths.cpp
+      - name: GitHub address
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out https://github.com/DaveGamble/cJSON
+      - name: Python project is explained, not built
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out samples\python-thing
+          if ($LASTEXITCODE -ne 1) { throw "expected a polite failure for a Python project" }
+          exit 0
+
+      - name: Check the programs run
+        shell: pwsh
+        run: |
+          Get-ChildItem out -Recurse | ForEach-Object { $_.FullName }
+          $a = & out\hello-cmake\hello.exe;   if ($a -ne "hello from cmake") { throw "cmake: $a" }
+          $b = & out\hello-zip\hello.exe;     if ($b -ne "hello from cmake") { throw "zip: $b" }
+          $c = & out\hello\hello.exe;         if ($c -ne "hello from cmake") { throw "sln: $c" }
+          $d = & out\greet\greet.exe;         if ($d -ne "loose 5") { throw "loose: $d" }
+          if (-not (Get-ChildItem out\cJSON -Filter *.exe)) { throw "cJSON: no exe" }
+          "All sample builds work."
+
+  carrageenan:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Carrageenan with Build It (as a user would, from a plain folder)
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse -Path . -Destination "$env:RUNNER_TEMP\My Carrageenan" -Exclude .git
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out "$env:RUNNER_TEMP\My Carrageenan"
+          if ($LASTEXITCODE -ne 0) { throw "Build It failed" }
+          if (-not (Test-Path "out\My Carrageenan\Carrageenan.exe")) { throw "no Carrageenan.exe" }
+          $log = Get-Content "out\My Carrageenan\build-log.txt" -Raw
+          if ($log -notmatch "CARRAGEENAN_ASIO_SDK_COMMON=") { "Note: built without ASIO" }
+          if ($log -notmatch "CARRAGEENAN_FST_DIR=") { "Note: built without VST2" } else { "Built with VST2" }
+          "Carrageenan.exe built."
+      - name: Second run is incremental
+        shell: pwsh
+        run: |
+          $t = Measure-Command { powershell -NoProfile -ExecutionPolicy Bypass -File tools\BuildIt\build-it.ps1 -NoPause -Yes -OutDir out "$env:RUNNER_TEMP\My Carrageenan" }
+          if ($LASTEXITCODE -ne 0) { throw "second run failed" }
+          "Second build took $([int]$t.TotalSeconds) s"
