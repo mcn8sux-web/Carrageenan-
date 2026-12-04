@@ -1172,20 +1172,13 @@ static void askAboutTempo (AppContext& ctx, std::vector<ClipRef> clips)
     juce::String msg;
     msg << ref->name << " is " << describeTempo (clip) << " (it could also be counted as "
         << describeTempo (clip / 2.0).upToFirstOccurrenceOf (" ", false, false) << " or "
-        << describeTempo (clip * 2.0).upToFirstOccurrenceOf (" ", false, false) << ").
-"
-        << "Your song is " << describeTempo (song) << ".
-
-"
+        << describeTempo (clip * 2.0).upToFirstOccurrenceOf (" ", false, false) << ").\n"
+        << "Your song is " << describeTempo (song) << ".\n\n"
         << "Set the song to " << describeTempo (clip) << ", or stretch " << what << " to " << describeTempo (song) << "?";
     const double ratio = matched / song;   // stretch: new length / old
     if (ratio > 1.25 || ratio < 0.8)
-        msg << "
-
-(Stretching by " << juce::roundToInt (std::abs (ratio - 1.0) * 100.0) << "% is a lot: vocals will start to sound processed.)";
-    msg << "
-
-Either way, its first beat gets lined up with a bar.";
+        msg << "\n\n(Stretching by " << juce::roundToInt (std::abs (ratio - 1.0) * 100.0) << "% is a lot: vocals will start to sound processed.)";
+    msg << "\n\nEither way, its first beat gets lined up with a bar.";
 
     auto opts = juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("Tempo")
                     .withMessage (msg)
